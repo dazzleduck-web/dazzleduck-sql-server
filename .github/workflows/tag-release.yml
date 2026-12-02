@@ -7,14 +7,15 @@ name: Tag release
 # Those are started explicitly because a tag pushed with GITHUB_TOKEN does not trigger other
 # workflows (GitHub's rule against recursive runs), while a workflow_dispatch made with it does.
 # Dispatched on the tag's ref, they see github.ref_type == 'tag' and github.ref_name == vX.Y.Z,
-# exactly as on a tag push, so release.yml runs every job: the tag/pom cross-check, images, Maven
-# Central and the GitHub release. No personal token or extra secret is needed.
+# exactly as on a tag push, so release.yml runs every job: the tag/pom cross-check, the images and
+# the GitHub release. No personal token or extra secret is needed.
 #
 # A push that leaves a -SNAPSHOT version, or a version already tagged on another commit (say,
 # tagged by hand), does nothing. Re-running this workflow for the same push is safe: when the tag
 # already points at this commit, it skips tagging and starts only the workflows that have no run on
 # the tag yet, so a run that failed between the tag and the dispatch can be finished by a re-run,
-# and release.yml (whose Maven Central publish cannot be repeated) is never started twice.
+# and release.yml is never started twice (it would re-push the images and fail creating the
+# GitHub release that already exists).
 # If tag protection rules cover v*, they must let GitHub Actions create tags.
 on:
   push:
@@ -78,7 +79,7 @@ jobs:
           git tag -a "$TAG" -m "$TAG" "$GITHUB_SHA"
           git push origin "refs/tags/$TAG"
 
-      # release.yml publishes the images, Maven Central and the GitHub release; the other two build
+      # release.yml publishes the images and the GitHub release; the other two build
       # the macOS/Windows and arrow2tsv binaries and attach them to the release if it exists by
       # then (otherwise RELEASE.md, step 6, attaches them from the runs' artifacts).
       - name: Start the release workflows on ${{ steps.resolve.outputs.tag }}

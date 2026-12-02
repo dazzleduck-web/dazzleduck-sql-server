@@ -52,8 +52,8 @@ sync `main` again as in step 1.
 **Merging it cuts the release.** `.github/workflows/tag-release.yml` sees the non-SNAPSHOT version
 on `main`, creates the annotated tag `vX.Y.Z` on the merge commit, and starts `release.yml`,
 `native-binaries.yml` and `arrow2tsv.yml` on that tag. `release.yml` runs the full build and tests,
-publishes the Docker images (runtime, otel-collector, compactor and their native images) and the
-Maven Central artifacts, and creates the GitHub release. What it does **not** do:
+publishes the Docker images (runtime, otel-collector, compactor and their native images) and
+creates the GitHub release. Maven artifacts are not published. What it does **not** do:
 
 - the `dazzleduck/dazzleduck-sql-scrapper` image, which `release.yml` does not build (see Open items);
   publish it from the release commit with `./scripts/docker-publish.sh --module scrapper` if wanted
