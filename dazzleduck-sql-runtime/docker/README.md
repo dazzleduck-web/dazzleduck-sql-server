@@ -140,13 +140,15 @@ For images built on it:
   deliberate: with `allow_unsigned_extensions=true`, `LOAD` runs whatever file is there, so a
   directory the runtime user could write would let a file-write bug swap a baked extension for
   native code.
-- **If the process runs SQL it doesn't fully control** (the flight server runs client SQL): with
-  `allow_unsigned_extensions=true`, any session can `LOAD '/some/writable/path.duckdb_extension'`
-  by absolute path and run native code, read-only directory or not. Once the startup script has
-  loaded what it needs, run `SET enable_external_access=false` on those connections: later `LOAD`s
-  of a new extension fail with "Loading external extensions is disabled through configuration",
-  while extensions already loaded keep working. `SET lock_configuration=true` stops the session
-  changing `extension_directory` or the flag, but does **not** block a `LOAD` by path on its own.
+- The read-only directory does not limit what a SQL session can do: with
+  `allow_unsigned_extensions=true`, a session that can run `LOAD` can load any readable file by
+  absolute path. The flight server's access modes already cover this (see `duckdb.properties` in
+  `dazzleduck-sql-runtime`): `COMPLETE` clients are trusted with full SQL, while `READ_ONLY` and
+  `RESTRICTED` permit only `SELECT`, which cannot `LOAD`. A process that runs untrusted SQL outside
+  those modes can end the startup script with `SET enable_external_access=false`, which makes any
+  later `LOAD` of a new extension fail while already-loaded ones keep working. Test it first, since
+  it also blocks file and network access. `SET lock_configuration=true` alone does **not** block a
+  `LOAD` by path.
 - `allow_unsigned_extensions=true` as a **connection property** (the patched DuckLake is not signed
   with DuckDB Labs' key); `autoinstall_known_extensions=false` so an extension used without a
   `LOAD` fails instead of being fetched.
