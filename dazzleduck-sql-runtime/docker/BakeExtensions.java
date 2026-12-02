@@ -112,7 +112,9 @@ public final class BakeExtensions {
 
     private static String scalar(Statement st, String sql) throws SQLException {
         try (ResultSet rs = st.executeQuery(sql)) {
-            rs.next();
+            if (!rs.next()) {
+                throw new IllegalStateException(sql + " returned no row");
+            }
             return rs.getString(1);
         }
     }

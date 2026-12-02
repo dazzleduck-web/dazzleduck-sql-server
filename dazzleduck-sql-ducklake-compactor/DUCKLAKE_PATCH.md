@@ -109,9 +109,12 @@ resolves `LOAD ducklake` from: `~/.duckdb/extensions/<ducklake.extension.cache.v
   from both root's and uid 1000's `~/.duckdb/extensions` — one place that every image built on it
   inherits (see the runtime's `docker/README.md`, "Pre-installed extensions"). The sha256 of each
   linux asset is pinned there and checked at build time, and the base tag carries the patch
-  release (`…-duckdb-1.5.6.0-dazzleduck.5`), so a bump is a new tag. The two mechanisms below
-  predate it and still work on top of it; they can be retired once every module pins a `base-jre`
-  tag that carries the patch.
+  release (`…-duckdb-1.5.6.0-dazzleduck.5`), so a bump is a new tag. The Jib mechanism below
+  predates it and must go in the **same** change that moves a module to such a tag: its
+  `extraDirectories` entry for `/root/.duckdb/extensions/...` is a directory entry in the image
+  layer, which replaces the base's symlink with a real directory holding only `ducklake`, hiding
+  every other baked extension. The native Dockerfiles build on `debian:12-slim`, not on
+  `base-jre`, and keep their own download.
 - **`Dockerfile.native`** (this module's and the otel-collector's) reads `ducklake.patch.release` and `ducklake.extension.cache.version`
   from the pom, `curl`s the matching-arch asset into that path, then a small Java program opens its
   verification connection with `allow_unsigned_extensions=true` as a **connection property** (not a

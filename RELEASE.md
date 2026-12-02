@@ -203,5 +203,5 @@ publishing images.
   (`${project.version}-${arch}`, joined into a manifest by `scripts/docker-publish.sh`), but
   `release.yml` does not publish it; whether it should be part of a release is unresolved.
 - The base image `dazzleduck/base-jre` is built from `dazzleduck-sql-runtime/docker/Dockerfile.base`
-  with `scripts/build-base-image.sh`, which takes the Java and DuckDB versions from the parent pom
+  with `scripts/build-base-image.sh`, which takes the Java, DuckDB and patched-DuckLake versions from the parent pom
   so the tag always matches what the image contains.

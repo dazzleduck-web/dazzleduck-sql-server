@@ -94,8 +94,11 @@ The build downloads the patched DuckLake extension (sha256-checked) and has Duck
 with it), then `LOAD`s every one of them and fails the build unless each loaded from the baked
 directory (`BakeExtensions.java`). The cache directory is named from the engine's own
 `pragma_version()` / `pragma_platform()`, so it cannot drift from the DuckDB in the image. That
-stage runs the engine, so under `--platform linux/amd64,linux/arm64` the foreign architecture
-builds under QEMU emulation (slower, a few minutes).
+stage runs a JVM and the DuckDB native library, so under `--platform linux/amd64,linux/arm64` on
+one host the foreign architecture runs under QEMU emulation: slow, and a JVM under QEMU can fail
+for reasons unrelated to the extensions. Prefer a buildx builder with one native node per
+architecture (or build each arch on a host of that arch and join them with `docker buildx
+imagetools create`); fall back to emulation when that is not available.
 
 Layout in the image:
 
@@ -107,13 +110,20 @@ Layout in the image:
 
 For images built on it:
 
-- Load with plain `LOAD <name>`: no `INSTALL`, no network. `INSTALL <name>` still works (it finds
-  the file and keeps it), and uid 1000 can `INSTALL` an extension that is not baked.
+- Set `extension_directory=/opt/duckdb/extensions` as a **connection property**. The `~/.duckdb`
+  links cover root and uid 1000 with their default `HOME`, but an image that overrides `HOME` or
+  runs as another uid looks elsewhere, finds nothing, and an `INSTALL ducklake` there fetches the
+  **stock** build with no error to tell it apart. The property is independent of both.
+- Load with plain `LOAD <name>`: no `INSTALL`, no network. An explicit `INSTALL <name>` on a
+  baked extension finds the file and keeps it, but on a missing one it downloads whatever
+  `autoinstall_known_extensions` says (that setting only governs implicit loads), so drop
+  `INSTALL` from startup scripts. uid 1000 can still `INSTALL` an extension that is not baked.
 - `allow_unsigned_extensions=true` as a **connection property** (the patched DuckLake is not signed
-  with DuckDB Labs' key); `autoinstall_known_extensions=false` keeps a missing extension a loud
-  failure instead of a download.
-- An image that overrides `HOME` for uid 1000 must point it at a home that has the link, or set
-  `extension_directory=/opt/duckdb/extensions`.
+  with DuckDB Labs' key); `autoinstall_known_extensions=false` so an extension used without a
+  `LOAD` fails instead of being fetched.
+- An image that bakes its own `extraDirectories` entry under `/root/.duckdb/extensions/...` (the
+  pre-base-jre Jib mechanism in this repo) replaces the link with a real directory and hides the
+  other baked extensions; retire it when moving to this base.
 - `docker inspect` shows what a tag carries: labels `io.dazzleduck.duckdb.version` and
   `io.dazzleduck.ducklake.patch.release`.
 
@@ -154,7 +164,7 @@ The image bakes in the patched DuckLake extension (see `dazzleduck-sql-ducklake-
 |--------|-------------|-------------|
 | DuckDB version bump | Yes — update `duckdb.version` in parent `pom.xml` (and the patched DuckLake, see `DUCKLAKE_PATCH.md`) | Yes |
 | Patched DuckLake release bump | Yes — update `ducklake.patch.release` in parent `pom.xml` and the sha256 defaults in `Dockerfile.base`; new tag | Yes |
-| Pre-installed extension list changed | Yes — `DUCKDB_CORE_EXTENSIONS` / `DUCKDB_COMMUNITY_EXTENSIONS` build args | Yes |
+| Pre-installed extension list changed | Yes — `DUCKDB_CORE_EXTENSIONS` / `DUCKDB_COMMUNITY_EXTENSIONS` build args, as a new tag (`TAG_REVISION=r1 scripts/build-base-image.sh` appends `-r1`), never over an existing one | Yes |
 | Java version bump | Yes — update `JAVA_VERSION` arg | Yes |
 | `example/data` or `example/startup` changed | Yes | Yes |
 | Application code changed | No | Yes |
