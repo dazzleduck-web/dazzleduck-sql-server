@@ -1,8 +1,24 @@
+# syntax=docker/dockerfile:1
+# dazzleduck/base-jre: Ubuntu noble JRE + the DuckDB JDBC jar stripped to one platform + every
+# DuckDB extension the images load, pre-installed so no image fetches one at boot.
+#
+# Build from the REPO ROOT (the context must hold example/ and this directory); see README.md.
 ARG JAVA_VERSION=25
-FROM eclipse-temurin:${JAVA_VERSION}-jre-noble
 
+# ---- extensions stage: fetch, install and verify the extensions with the engine itself ----
+FROM eclipse-temurin:${JAVA_VERSION}-jdk-noble AS extensions
 ARG DUCKDB_VERSION=1.5.6.0
 ARG TARGETARCH
+# dazzleduck's patched DuckLake (dazzleduck-sql-ducklake-compactor/DUCKLAKE_PATCH.md). Keep the
+# release in sync with the parent pom's ducklake.patch.release; the checksums are of that
+# release's linux assets, so a bump changes all three.
+ARG DUCKLAKE_PATCH_RELEASE=v1.5.6-dazzleduck.5
+ARG DUCKLAKE_SHA256_AMD64=074e8c476cf263c03163765edc87a17c85cd6a61088157082347bc2c14765cce
+ARG DUCKLAKE_SHA256_ARM64=450d6bef2437e48dcf1ec7fc564fb966490d7b5fd88efde9652f3b78ad932b7d
+# Installed by DuckDB from its own repositories (signed). httpfs: s3:// data paths; postgres_scanner:
+# the DuckLake catalog; arrow: Arrow result streaming; cache_httpfs and jev: analytics-search.
+ARG DUCKDB_CORE_EXTENSIONS="httpfs postgres_scanner"
+ARG DUCKDB_COMMUNITY_EXTENSIONS="arrow cache_httpfs jev"
 
 RUN apt-get update && apt-get install -y --no-install-recommends curl zip && \
     curl -fsSL -o /tmp/duckdb_jdbc.jar \
@@ -19,8 +35,60 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl zip && \
         libduckdb_java.so_windows_amd64; \
     fi && \
     mkdir -p /app/libs && \
-    mv /tmp/duckdb_jdbc.jar /app/libs/duckdb_jdbc-${DUCKDB_VERSION}.jar && \
-    apt-get remove -y zip && apt-get autoremove -y && rm -rf /var/lib/apt/lists/*
+    mv /tmp/duckdb_jdbc.jar /app/libs/duckdb_jdbc-${DUCKDB_VERSION}.jar
+
+COPY dazzleduck-sql-runtime/docker/BakeExtensions.java /tmp/bake/
+# BakeExtensions places the patched file under <library_version>/<platform> as reported by this
+# very engine, INSTALLs the rest, LOADs them all and fails unless each loaded from /opt/duckdb.
+# Running the engine means this stage runs on the target architecture (emulated for the other one).
+RUN <<'SH'
+set -eu
+case "$TARGETARCH" in
+  amd64) sha="$DUCKLAKE_SHA256_AMD64" ;;
+  arm64) sha="$DUCKLAKE_SHA256_ARM64" ;;
+  *) echo "unsupported TARGETARCH: $TARGETARCH" >&2; exit 1 ;;
+esac
+curl -fsSL -o /tmp/ducklake.duckdb_extension \
+  "https://github.com/dazzleduck-web/ducklake/releases/download/${DUCKLAKE_PATCH_RELEASE}/ducklake-linux_${TARGETARCH}.duckdb_extension"
+echo "${sha}  /tmp/ducklake.duckdb_extension" | sha256sum -c -
+javac -d /tmp/bake /tmp/bake/BakeExtensions.java
+java -cp "/app/libs/duckdb_jdbc-${DUCKDB_VERSION}.jar:/tmp/bake" BakeExtensions \
+  /opt/duckdb/extensions /tmp/ducklake.duckdb_extension \
+  "${DUCKDB_CORE_EXTENSIONS}" "${DUCKDB_COMMUNITY_EXTENSIONS}"
+# uid 1000 (the user Jib images run as) may INSTALL more; everyone else reads.
+chmod -R u=rwX,g=rwX,o=rX /opt/duckdb/extensions
+SH
+
+# ---- base image ----
+FROM eclipse-temurin:${JAVA_VERSION}-jre-noble
+ARG DUCKDB_VERSION=1.5.6.0
+ARG DUCKLAKE_PATCH_RELEASE=v1.5.6-dazzleduck.5
+LABEL io.dazzleduck.duckdb.version="${DUCKDB_VERSION}" \
+      io.dazzleduck.ducklake.patch.release="${DUCKLAKE_PATCH_RELEASE}"
+
+# curl stays: the images' healthchecks use it.
+RUN apt-get update && apt-get install -y --no-install-recommends curl && rm -rf /var/lib/apt/lists/*
+
+COPY --from=extensions /app/libs /app/libs
+COPY --from=extensions --chown=1000:0 /opt/duckdb/extensions /opt/duckdb/extensions
+
+# DuckDB resolves extensions from $HOME/.duckdb/extensions. Root and uid 1000 (whatever name the
+# base gives it; created if none) both get a link to the shared directory, so images running as
+# either find the baked extensions without setting extension_directory. An image that overrides
+# HOME must point it at a home with this link, or set extension_directory=/opt/duckdb/extensions.
+RUN <<'SH'
+set -eu
+mkdir -p /root/.duckdb
+ln -s /opt/duckdb/extensions /root/.duckdb/extensions
+home="$(getent passwd 1000 | cut -d: -f6 || true)"
+if [ -z "$home" ]; then
+  useradd --uid 1000 --gid 0 --home-dir /home/duckdb --no-create-home --shell /usr/sbin/nologin duckdb
+  home=/home/duckdb
+fi
+mkdir -p "$home/.duckdb"
+ln -s /opt/duckdb/extensions "$home/.duckdb/extensions"
+chown -R 1000 "$home"
+SH
 
 COPY example/data /data
 COPY example/startup /startup

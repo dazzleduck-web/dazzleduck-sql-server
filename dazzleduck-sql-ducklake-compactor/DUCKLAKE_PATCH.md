@@ -104,6 +104,14 @@ Neither the native Dockerfile nor the Jib packaging talks to the ducklake fork's
 just download the two published release assets and place them at the exact local path DuckDB
 resolves `LOAD ducklake` from: `~/.duckdb/extensions/<ducklake.extension.cache.version>/linux_<arch>/ducklake.duckdb_extension`.
 
+- **`dazzleduck/base-jre`** (`dazzleduck-sql-runtime/docker/Dockerfile.base`) bakes it, together
+  with the core and community extensions the images load, into `/opt/duckdb/extensions`, linked
+  from both root's and uid 1000's `~/.duckdb/extensions` — one place that every image built on it
+  inherits (see the runtime's `docker/README.md`, "Pre-installed extensions"). The sha256 of each
+  linux asset is pinned there and checked at build time, and the base tag carries the patch
+  release (`…-duckdb-1.5.6.0-dazzleduck.5`), so a bump is a new tag. The two mechanisms below
+  predate it and still work on top of it; they can be retired once every module pins a `base-jre`
+  tag that carries the patch.
 - **`Dockerfile.native`** (this module's and the otel-collector's) reads `ducklake.patch.release` and `ducklake.extension.cache.version`
   from the pom, `curl`s the matching-arch asset into that path, then a small Java program opens its
   verification connection with `allow_unsigned_extensions=true` as a **connection property** (not a
@@ -186,6 +194,9 @@ build until the patch is rebuilt for that version. Steps:
      this is what `DuckLakePatchVersionTest` checks)
    - `ducklake.extension.cache.version` → the new DuckDB `library_version` string (from
      `pragma_version()`, e.g. `v2.0.0`), used for the extension cache directory name
+   - `dazzleduck-sql-runtime/docker/Dockerfile.base` → `DUCKLAKE_PATCH_RELEASE` and the two sha256
+     defaults (`sha256sum` of the release's `linux_amd64` / `linux_arm64` assets), then rebuild and
+     publish `base-jre` (the runtime's `docker/README.md`, Step 1) and move the consumers to the new tag
 
 6. **Verify**: `./mvnw test -pl dazzleduck-sql-ducklake-compactor` should pass, and a Docker/Jib
    build should complete without a 404 on the extension download.
