@@ -88,23 +88,32 @@ pom's `ducklake.patch.release`, and the sha256 defaults in `Dockerfile.base` are
 
 ### Pre-installed extensions
 
-The build downloads the patched DuckLake extension (sha256-checked) and has DuckDB itself
-`INSTALL` `httpfs`, `postgres_scanner`, `arrow`, `cache_httpfs` and `jev` (the
-`DUCKDB_CORE_EXTENSIONS` / `DUCKDB_COMMUNITY_EXTENSIONS` build args; `arrow` brings `nanoarrow`
-with it), then `LOAD`s every one of them and fails the build unless each loaded from the baked
-directory (`BakeExtensions.java`). The cache directory is named from the engine's own
-`pragma_version()` / `pragma_platform()`, so it cannot drift from the DuckDB in the image. That
-stage runs a JVM and the DuckDB native library, so under `--platform linux/amd64,linux/arm64` on
-one host the foreign architecture runs under QEMU emulation: slow, and a JVM under QEMU can fail
-for reasons unrelated to the extensions. Prefer a buildx builder with one native node per
-architecture (or build each arch on a host of that arch and join them with `docker buildx
-imagetools create`); fall back to emulation when that is not available.
+The build downloads the DuckDB CLI of the same release (sha256-checked, deleted at the end of the
+same `RUN`) and uses it, in this order:
+
+1. `INSTALL` `httpfs`, `postgres_scanner`, `arrow`, `cache_httpfs` and `jev` (the
+   `DUCKDB_CORE_EXTENSIONS` / `DUCKDB_COMMUNITY_EXTENSIONS` build args; `arrow` brings `nanoarrow`
+   with it) into `/opt/duckdb/extensions` with **signature checks on**: nothing unsigned is allowed
+   while DuckDB's repositories are being fetched.
+2. Download the patched DuckLake (sha256-checked) into the `<library_version>/<platform>` directory
+   the engine itself reports through `pragma_version()` / `pragma_platform()`, so the directory
+   cannot drift from the DuckDB in the image.
+3. `LOAD` every one of them with `autoinstall_known_extensions=false`; unsigned is allowed for this
+   step only. The build fails unless each is loaded and loaded from the baked directory. The
+   versions it loaded are written to `/opt/duckdb/extensions/manifest.csv`, since community
+   extensions are re-released for the same DuckDB version and two builds of one tag could differ.
+
+The CLI runs on the target architecture, so under `--platform linux/amd64,linux/arm64` on one host
+the foreign architecture runs under QEMU emulation. Prefer a buildx builder with one native node
+per architecture, or build each arch on a host of that arch and join them with `docker buildx
+imagetools create`; fall back to emulation when that is not available.
 
 Layout in the image:
 
 | Path | What |
 |---|---|
 | `/opt/duckdb/extensions/<library_version>/linux_<arch>/` | The extensions; owned by uid 1000, owner- and group-writable, world-readable |
+| `/opt/duckdb/extensions/manifest.csv` | `extension_name,extension_version` of everything baked, as loaded at build time |
 | `/root/.duckdb/extensions` | Symlink to it, for images that run as root |
 | `~1000/.duckdb/extensions` | Symlink to it, for images that run as uid 1000 (noble's own uid-1000 user; created as `duckdb` if the base has none) |
 
