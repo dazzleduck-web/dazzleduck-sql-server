@@ -52,11 +52,17 @@ sync `main` again as in step 1.
 **Merging it cuts the release.** `.github/workflows/tag-release.yml` sees the non-SNAPSHOT version
 on `main`, creates the annotated tag `vX.Y.Z` on the merge commit, and starts `release.yml`,
 `native-binaries.yml` and `arrow2tsv.yml` on that tag. `release.yml` runs the full build and tests,
-publishes the Docker images and Maven Central artifacts, and creates the GitHub release. That covers
-steps 4–6 below, except attaching the binaries if the release did not exist yet when they finished
-(step 6) and writing the release notes. Run step 3 locally first if you want the javadoc check before
-merging. Steps 4–5 stay as the manual path, for example when the workflow is unavailable: if the tag
-already exists, `tag-release.yml` does nothing.
+publishes the Docker images (runtime, otel-collector, compactor and their native images) and the
+Maven Central artifacts, and creates the GitHub release. What it does **not** do:
+
+- the `dazzleduck/dazzleduck-sql-scrapper` image, which `release.yml` does not build (see Open items);
+  publish it from the release commit with `./scripts/docker-publish.sh --module scrapper` if wanted
+- attaching the binaries when the release did not exist yet when their runs finished (step 6)
+- the release notes beyond GitHub's generated ones
+
+Run step 3 locally first if you want the javadoc check before merging. If the workflow fails after
+tagging, re-run it: it starts only the release workflows that have no run on the tag yet. Steps 4–5
+stay as the manual path; a tag already on another commit makes `tag-release.yml` do nothing.
 
 ### 3. Run the full test suite
 
