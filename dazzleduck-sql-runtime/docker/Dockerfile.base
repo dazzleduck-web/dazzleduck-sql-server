@@ -91,13 +91,13 @@ cat "$EXT/manifest.csv"
 #    and uid 1000 (whatever the base names it; created if none) get a link. Consumers should not
 #    depend on it: set extension_directory=/opt/duckdb/extensions as a connection property.
 chown -R 1000:0 "$EXT" && chmod -R u=rwX,g=rwX,o=rX "$EXT"
-mkdir -p /root/.duckdb && ln -s "$EXT" /root/.duckdb/extensions
+mkdir -p /root/.duckdb && ln -sT "$EXT" /root/.duckdb/extensions
 home="$(getent passwd 1000 | cut -d: -f6 || true)"
 if [ -z "$home" ]; then
   useradd --uid 1000 --gid 0 --home-dir /home/duckdb --no-create-home --shell /usr/sbin/nologin duckdb
   home=/home/duckdb
 fi
-mkdir -p "$home/.duckdb" && ln -s "$EXT" "$home/.duckdb/extensions" && chown -R 1000 "$home"
+mkdir -p "$home/.duckdb" && ln -sT "$EXT" "$home/.duckdb/extensions" && chown -R 1000 "$home/.duckdb"
 
 # 7. Build-only tools go; curl stays for the images' healthchecks.
 rm -rf /tmp/cli.zip /tmp/duckdb
