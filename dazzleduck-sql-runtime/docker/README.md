@@ -138,7 +138,15 @@ For images built on it:
   `INSTALL` of a baked extension only read it, but installing anything else at runtime fails. Bake
   extra extensions in your own image's build instead (as root, signature checks on). Read-only is
   deliberate: with `allow_unsigned_extensions=true`, `LOAD` runs whatever file is there, so a
-  directory the runtime user could write would turn any file write into native code execution.
+  directory the runtime user could write would let a file-write bug swap a baked extension for
+  native code.
+- **If the process runs SQL it doesn't fully control** (the flight server runs client SQL): with
+  `allow_unsigned_extensions=true`, any session can `LOAD '/some/writable/path.duckdb_extension'`
+  by absolute path and run native code, read-only directory or not. Once the startup script has
+  loaded what it needs, run `SET enable_external_access=false` on those connections: later `LOAD`s
+  of a new extension fail with "Loading external extensions is disabled through configuration",
+  while extensions already loaded keep working. `SET lock_configuration=true` stops the session
+  changing `extension_directory` or the flag, but does **not** block a `LOAD` by path on its own.
 - `allow_unsigned_extensions=true` as a **connection property** (the patched DuckLake is not signed
   with DuckDB Labs' key); `autoinstall_known_extensions=false` so an extension used without a
   `LOAD` fails instead of being fetched.

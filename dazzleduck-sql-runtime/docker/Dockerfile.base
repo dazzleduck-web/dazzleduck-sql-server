@@ -95,10 +95,11 @@ new="$(find "$EXT" -name '*.duckdb_extension' -newer /tmp/before-load-check)"
 cat "$EXT/manifest.csv"
 
 # 6. Owned by root and read-only for everyone else. Consumers run with allow_unsigned_extensions=true,
-#    so LOAD does not check signatures: a directory the runtime user could write would let any file
-#    write become native code in the JVM. Nothing needs to write here at runtime (everything is
-#    baked; LOAD and INSTALL of a baked extension only read). An image that needs another extension
-#    installs it in its own build, as root. DuckDB resolves $HOME/.duckdb/extensions, so root and
+#    so LOAD does not check signatures: if the runtime user could write here, a file-write bug alone
+#    could swap a baked extension for native code that the next LOAD runs. (This does not stop a
+#    session that can run SQL: with unsigned allowed, it can LOAD any file by path. See README.)
+#    Nothing needs to write here at runtime (everything is baked; LOAD and INSTALL of a baked
+#    extension only read). An image that needs another extension installs it in its own build. DuckDB resolves $HOME/.duckdb/extensions, so root and
 #    uid 1000 (whatever the base names it; created if none) get a link. Consumers should not depend
 #    on it: set extension_directory=/opt/duckdb/extensions as a connection property.
 chown -R root:root "$EXT" && chmod -R u=rwX,go=rX "$EXT"
