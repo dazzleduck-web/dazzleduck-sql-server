@@ -5,9 +5,11 @@ import org.junit.jupiter.api.Test;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.Properties;
+import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Guards against bumping the parent pom's {@code duckdb.version} without also rebuilding and
@@ -30,6 +32,7 @@ class DuckLakePatchVersionTest {
         String patchedForVersion = properties.getProperty("ducklake.patch.built.for.duckdb.version");
         String patchRelease = properties.getProperty("ducklake.patch.release");
         String cacheVersion = properties.getProperty("ducklake.extension.cache.version");
+        String patchName = properties.getProperty("ducklake.patch.name");
 
         assertEquals(duckdbVersion, patchedForVersion, () -> """
                 duckdb.version (%s) no longer matches ducklake.patch.built.for.duckdb.version (%s).
@@ -59,5 +62,25 @@ class DuckLakePatchVersionTest {
                 uses for its extension cache directory (%s). Update ducklake.extension.cache.version \
                 in the parent pom.xml; see DUCKLAKE_PATCH.md.
                 """.formatted(cacheVersion, duckdbVersion, expectedCacheVersion));
+
+        // The jib images take the patched DuckLake from base.jre.image, whose tag ends in
+        // ducklake.patch.name. If the two drift, the images silently run whatever DuckLake build
+        // that other base tag carries.
+        assertEquals(cacheVersion + "-" + patchName, patchRelease, () -> """
+                ducklake.patch.name (%s) does not match ducklake.patch.release (%s): the release \
+                must be "<ducklake.extension.cache.version>-<ducklake.patch.name>". The jib images' \
+                base.jre.image tag ends in ducklake.patch.name, so update both together and publish \
+                that base-jre tag with scripts/build-base-image.sh; see DUCKLAKE_PATCH.md.
+                """.formatted(patchName, patchRelease));
+
+        // base.jre.tag.suffix may add "-rN" for a base rebuilt with TAG_REVISION (same DuckLake,
+        // e.g. a changed extension list), but must still name this DuckLake build.
+        String tagSuffix = properties.getProperty("base.jre.tag.suffix");
+        assertTrue(tagSuffix.equals(patchName) || tagSuffix.matches(Pattern.quote(patchName) + "-r[0-9]+"),
+                () -> """
+                base.jre.tag.suffix (%s) must be ducklake.patch.name (%s), optionally followed by \
+                "-rN" for a base-jre tag published with TAG_REVISION=rN. Anything else points the \
+                jib images at a base that carries a different DuckLake build.
+                """.formatted(tagSuffix, patchName));
     }
 }

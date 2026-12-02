@@ -33,8 +33,8 @@
         <jib.architecture>amd64</jib.architecture>
         <excluded.test.groups>stress</excluded.test.groups>
 
-        <!-- The patched DuckLake release (ducklake.patch.release and related properties) and the
-             step that downloads it are in the parent pom; see DUCKLAKE_PATCH.md. -->
+        <!-- The patched DuckLake release (ducklake.patch.release and related properties) is in the
+             parent pom; the jib image gets it from base.jre.image. See DUCKLAKE_PATCH.md. -->
     </properties>
 
     <dependencyManagement>
@@ -179,13 +179,6 @@
                 </executions>
             </plugin>
 
-            <!-- Runs the parent pom's download-patched-ducklake-extension execution, which the jib
-                 extraDirectories below bake into the image. -->
-            <plugin>
-                <groupId>org.codehaus.mojo</groupId>
-                <artifactId>exec-maven-plugin</artifactId>
-            </plugin>
-
             <!-- Docker image -->
             <plugin>
                 <groupId>com.google.cloud.tools</groupId>
@@ -193,7 +186,7 @@
                 <version>3.5.1</version>
                 <configuration>
                     <from>
-                        <image>dazzleduck/base-jre:${java.runtime.version}-noble-duckdb-${duckdb.version}</image>
+                        <image>${base.jre.image}</image>
                         <platforms>
                             <platform>
                                 <os>linux</os>
@@ -225,22 +218,12 @@
                             <jvmFlag>--sun-misc-unsafe-memory-access=allow</jvmFlag>
                         </jvmFlags>
                     </container>
-                    <!-- Bakes the just-downloaded patched extension into the exact local cache path
-                         DuckDB resolves LOAD from, so the compactor's startup script's `LOAD ducklake`
-                         finds it with no network access. RawConnections and duckdb.properties set
-                         allow_unsigned_extensions=true, since this build isn't signed with DuckDB
-                         Labs' key. Scoped to this arch's own subdirectory, not the whole
-                         ducklake-extension/ tree, so a target/ left over from building the other
-                         architecture first (e.g. release.yml's amd64-then-arm64 loop, no `clean`
-                         between them) doesn't bake an unused ~36MB binary into this image too. -->
-                    <extraDirectories>
-                        <paths>
-                            <path>
-                                <from>${project.build.directory}/ducklake-extension/linux_${jib.architecture}</from>
-                                <into>/root/.duckdb/extensions/${ducklake.extension.cache.version}/linux_${jib.architecture}</into>
-                            </path>
-                        </paths>
-                    </extraDirectories>
+                    <!-- No extraDirectories under /root/.duckdb: the patched DuckLake and the other
+                         extensions come from base.jre.image, through its /root/.duckdb/extensions
+                         link. A jib entry there would replace that link with a real directory and
+                         hide them. RawConnections and duckdb.properties set
+                         allow_unsigned_extensions=true, since the patched build isn't signed with
+                         DuckDB Labs' key. -->
                 </configuration>
             </plugin>
         </plugins>

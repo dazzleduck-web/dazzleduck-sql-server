@@ -98,16 +98,18 @@ existing workflow. The steps are in
 
 **Bump DazzleDuck.**
 
-- `duckdb.version` to `2.0.0.x` and the three `ducklake.*` pins beside it in the
-  parent `pom.xml` (`ducklake.extension.cache.version` becomes `v2.0.0`). The
-  runtime, otel-collector and compactor images all bake in that release.
+- `duckdb.version` to `2.0.0.x` and the `ducklake.*` pins beside it in the
+  parent `pom.xml` (`ducklake.extension.cache.version` becomes `v2.0.0`;
+  `ducklake.patch.name` the new release's suffix). The Jib images get that release
+  from the base image; the native images download it themselves.
 - Native images: check both `jni-config.json` files, in
   `dazzleduck-sql-ducklake-compactor` and `dazzleduck-sql-otel-collector`, for JNI
   lookups added in the 2.0 driver; 1.5.6 needed one in each.
-- Base image: build and publish `dazzleduck/base-jre:...-noble-duckdb-2.0.0.x` with
+- Base image: update `Dockerfile.base`'s DuckLake and CLI sha256 defaults, then build
+  and publish `dazzleduck/base-jre:...-noble-duckdb-2.0.0.x-<patch>` with
   `scripts/build-base-image.sh` before the Jib builds. The runtime, compactor,
-  otel-collector and scrapper images all pin it by `duckdb.version`, and fail with
-  image-not-found until it exists.
+  otel-collector and scrapper images all pin it through `base.jre.image`, and fail
+  with image-not-found until it exists.
 - Full test suite, `CompactionStressTest`, and the Docker and Jib builds.
 - S3 writes: DuckDB 2.0 makes two extra HEAD requests per written file (measured in
   the sidecar benchmark). Check the ingestion path's latency.

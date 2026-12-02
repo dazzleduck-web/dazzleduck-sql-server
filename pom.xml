@@ -64,14 +64,25 @@
              how to update them. ducklake.patch.built.for.duckdb.version MUST equal duckdb.version,
              enforced by DuckLakePatchVersionTest. -->
         <ducklake.patch.release>v1.5.6-dazzleduck.5</ducklake.patch.release>
+        <!-- ducklake.patch.release without its "v<duckdb>-" prefix. It names the base-jre tag that
+             carries that build (scripts/build-base-image.sh), so a patch bump is a new base tag.
+             DuckLakePatchVersionTest checks the two agree. -->
+        <ducklake.patch.name>dazzleduck.5</ducklake.patch.name>
         <ducklake.patch.built.for.duckdb.version>1.5.6.0</ducklake.patch.built.for.duckdb.version>
         <!-- The DuckDB library-version string (not duckdb.version) DuckDB uses to name its
              extension cache directory, e.g. ~/.duckdb/extensions/v1.5.6/linux_amd64/. Verified via
              `select * from pragma_version()` against duckdb_jdbc:${duckdb.version}. -->
         <ducklake.extension.cache.version>v1.5.6</ducklake.extension.cache.version>
-        <!-- See the download-patched-ducklake-extension execution below: false only for the
-             commands that build a jib image. -->
-        <ducklake.extension.download.skip>true</ducklake.extension.download.skip>
+        <!-- Base image of every jib image (runtime, otel-collector, ducklake-compactor, scrapper).
+             It carries the DuckDB JDBC jar and the pre-installed extensions: the patched DuckLake,
+             postgres_scanner, httpfs, arrow/nanoarrow, under /opt/duckdb/extensions, linked from
+             /root/.duckdb/extensions (dazzleduck-sql-runtime/docker/README.md). Built and pushed by
+             scripts/build-base-image.sh; publish the tag before a pom points at it. -->
+        <base.jre.image>dazzleduck/base-jre:${java.runtime.version}-noble-duckdb-${duckdb.version}-${base.jre.tag.suffix}</base.jre.image>
+        <!-- The base tag's last part: ducklake.patch.name, plus "-rN" when the base was rebuilt with
+             TAG_REVISION=rN (e.g. a changed extension list, same DuckLake), for example
+             ${ducklake.patch.name}-r1. DuckLakePatchVersionTest accepts only those two forms. -->
+        <base.jre.tag.suffix>${ducklake.patch.name}</base.jre.tag.suffix>
         <typesafe-config.version>1.4.4</typesafe-config.version>
         <calcite.version>1.25.0</calcite.version>
         <!-- 4.4.1, not 4.5.x. 4.4.1 has the NioSocket write fix (4.4.0 dropped response bytes on a
@@ -212,43 +223,10 @@
     <build>
         <pluginManagement>
             <plugins>
-                <!-- Downloads the patched DuckLake extension for the arch being built (jib.architecture)
-                     from the dazzleduck-web/ducklake release, before jib bakes it into the image (each
-                     image module's jib extraDirectories). Inherited by every module that declares
-                     exec-maven-plugin. Mirrors the Dockerfile.native curl step for the same binary; see
-                     DUCKLAKE_PATCH.md.
-
-                     Skipped by default (ducklake.extension.download.skip=true): it is bound to
-                     generate-resources only to run ahead of an explicit `jib:build`/`jib:dockerBuild`,
-                     but generate-resources is also part of `mvn test`/`install`/`verify`, none of which
-                     need this 36MB asset. Commands that build an image pass
-                     -Dducklake.extension.download.skip=false (release.yml, scripts/docker-publish.sh,
-                     .claude/commands/publish-docker.md, the module READMEs); without it jib fails on
-                     the missing target/ducklake-extension/linux_<arch> directory. -->
                 <plugin>
                     <groupId>org.codehaus.mojo</groupId>
                     <artifactId>exec-maven-plugin</artifactId>
                     <version>3.3.0</version>
-                    <executions>
-                        <execution>
-                            <id>download-patched-ducklake-extension</id>
-                            <phase>generate-resources</phase>
-                            <goals>
-                                <goal>exec</goal>
-                            </goals>
-                            <configuration>
-                                <skip>${ducklake.extension.download.skip}</skip>
-                                <executable>curl</executable>
-                                <arguments>
-                                    <argument>-fsSL</argument>
-                                    <argument>--create-dirs</argument>
-                                    <argument>-o</argument>
-                                    <argument>${project.build.directory}/ducklake-extension/linux_${jib.architecture}/ducklake.duckdb_extension</argument>
-                                    <argument>https://github.com/dazzleduck-web/ducklake/releases/download/${ducklake.patch.release}/ducklake-linux_${jib.architecture}.duckdb_extension</argument>
-                                </arguments>
-                            </configuration>
-                        </execution>
-                    </executions>
                 </plugin>
             </plugins>
         </pluginManagement>
