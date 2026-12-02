@@ -195,8 +195,8 @@ The patched DuckLake extension (see `dazzleduck-sql-ducklake-compactor/DUCKLAKE_
 | Change | Rebuild base? | Rebuild app? |
 |--------|-------------|-------------|
 | DuckDB version bump | Yes — update `duckdb.version` in parent `pom.xml`, the `DUCKDB_CLI_SHA256_*` defaults in `Dockerfile.base` (of the new release's `duckdb_cli-linux-<arch>.zip`) and the patched DuckLake, see `DUCKLAKE_PATCH.md` | Yes |
-| Patched DuckLake release bump | Yes — update `ducklake.patch.release` in parent `pom.xml` and the sha256 defaults in `Dockerfile.base`; new tag | Yes |
-| Pre-installed extension list changed | Yes — edit the `DUCKDB_CORE_EXTENSIONS` / `DUCKDB_COMMUNITY_EXTENSIONS` defaults in `Dockerfile.base` (the script passes no build arg for them), as a new tag (`TAG_REVISION=r1 scripts/build-base-image.sh` appends `-r1`), never over an existing one | Yes |
+| Patched DuckLake release bump | Yes — update `ducklake.patch.release` **and** `ducklake.patch.name` (its suffix, e.g. `dazzleduck.6`) in parent `pom.xml`, and the sha256 defaults in `Dockerfile.base`; new tag, published before the pom change merges | Yes |
+| Pre-installed extension list changed | Yes — edit the `DUCKDB_CORE_EXTENSIONS` / `DUCKDB_COMMUNITY_EXTENSIONS` defaults in `Dockerfile.base` (the script passes no build arg for them), as a new tag (`TAG_REVISION=r1 scripts/build-base-image.sh` appends `-r1`), never over an existing one; then set `base.jre.tag.suffix` to `${ducklake.patch.name}-r1` in parent `pom.xml` so the Jib images use it | Yes |
 | Java version bump | Yes — update `JAVA_VERSION` arg | Yes |
 | `example/data` or `example/startup` changed | Yes | Yes |
 | Application code changed | No | Yes |

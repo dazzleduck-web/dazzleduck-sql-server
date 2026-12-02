@@ -78,7 +78,11 @@
              postgres_scanner, httpfs, arrow/nanoarrow, under /opt/duckdb/extensions, linked from
              /root/.duckdb/extensions (dazzleduck-sql-runtime/docker/README.md). Built and pushed by
              scripts/build-base-image.sh; publish the tag before a pom points at it. -->
-        <base.jre.image>dazzleduck/base-jre:${java.runtime.version}-noble-duckdb-${duckdb.version}-${ducklake.patch.name}</base.jre.image>
+        <base.jre.image>dazzleduck/base-jre:${java.runtime.version}-noble-duckdb-${duckdb.version}-${base.jre.tag.suffix}</base.jre.image>
+        <!-- The base tag's last part: ducklake.patch.name, plus "-rN" when the base was rebuilt with
+             TAG_REVISION=rN (e.g. a changed extension list, same DuckLake), for example
+             ${ducklake.patch.name}-r1. DuckLakePatchVersionTest accepts only those two forms. -->
+        <base.jre.tag.suffix>${ducklake.patch.name}</base.jre.tag.suffix>
         <typesafe-config.version>1.4.4</typesafe-config.version>
         <calcite.version>1.25.0</calcite.version>
         <!-- 4.4.1, not 4.5.x. 4.4.1 has the NioSocket write fix (4.4.0 dropped response bytes on a

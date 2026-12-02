@@ -195,10 +195,12 @@ publishing images.
 
 ## Open items
 
-- The base image is referenced by tag (`dazzleduck/base-jre:25-noble-duckdb-${duckdb.version}`)
-  rather than by digest, so a release is not reproducible if that tag is republished. Pinning it
-  would mean adding a digest property to the parent pom and referencing it from the four poms that
-  name the base image.
+- The base image is referenced by tag (the parent pom's `base.jre.image`,
+  `dazzleduck/base-jre:25-noble-duckdb-${duckdb.version}-${base.jre.tag.suffix}`, e.g.
+  `…-1.5.6.0-dazzleduck.5`) rather than by digest, so a release is not reproducible if that tag is
+  republished. `scripts/build-base-image.sh` never reuses a tag, but nothing enforces that. Every
+  Jib image reads `base.jre.image`, so pinning a digest is a one-line change there
+  (`dazzleduck/base-jre:<tag>@sha256:<digest>`).
 - `dazzleduck/dazzleduck-sql-scrapper` is built per architecture like the other images
   (`${project.version}-${arch}`, joined into a manifest by `scripts/docker-publish.sh`), but
   `release.yml` does not publish it; whether it should be part of a release is unresolved.

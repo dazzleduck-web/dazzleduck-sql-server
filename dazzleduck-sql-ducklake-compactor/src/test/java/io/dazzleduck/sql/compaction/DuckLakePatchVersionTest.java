@@ -5,9 +5,11 @@ import org.junit.jupiter.api.Test;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.Properties;
+import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Guards against bumping the parent pom's {@code duckdb.version} without also rebuilding and
@@ -70,5 +72,15 @@ class DuckLakePatchVersionTest {
                 base.jre.image tag ends in ducklake.patch.name, so update both together and publish \
                 that base-jre tag with scripts/build-base-image.sh; see DUCKLAKE_PATCH.md.
                 """.formatted(patchName, patchRelease));
+
+        // base.jre.tag.suffix may add "-rN" for a base rebuilt with TAG_REVISION (same DuckLake,
+        // e.g. a changed extension list), but must still name this DuckLake build.
+        String tagSuffix = properties.getProperty("base.jre.tag.suffix");
+        assertTrue(tagSuffix.equals(patchName) || tagSuffix.matches(Pattern.quote(patchName) + "-r[0-9]+"),
+                () -> """
+                base.jre.tag.suffix (%s) must be ducklake.patch.name (%s), optionally followed by \
+                "-rN" for a base-jre tag published with TAG_REVISION=rN. Anything else points the \
+                jib images at a base that carries a different DuckLake build.
+                """.formatted(tagSuffix, patchName));
     }
 }
