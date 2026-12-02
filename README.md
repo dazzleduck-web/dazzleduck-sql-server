@@ -808,8 +808,10 @@ other commit failure has an unknown outcome, so retrying it could register the b
 
 ## Publishing
 
-Tagged releases (`v*`) publish all modules to Maven Central via the GitHub Actions release
-workflow. Manual publishing:
+Tagged releases (`v*`) publish the Docker images and create the GitHub release, via the GitHub
+Actions release workflow (`.github/workflows/release.yml`; see `RELEASE.md`). Maven artifacts are
+**not** published, by CI or as part of a release. The pom keeps the `release-sign-artifacts` profile
+and the Central publishing plugin, so a manual deploy remains possible if that ever changes:
 
 ```bash
 export GPG_TTY=$(tty)

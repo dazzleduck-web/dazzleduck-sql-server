@@ -15,6 +15,11 @@ permissions:
 env:
   JIB_ARGS: -B -ntp -DskipTests
 
+# Maven artifacts are not published: there is no Maven Central job. The pom keeps the
+# release-sign-artifacts profile and the central-publishing plugin for a manual deploy (README.md,
+# "Publishing"), but CI never runs it, so a release needs no Central or GPG secrets. It needs only
+# DOCKERHUB_USERNAME and DOCKERHUB_TOKEN (push to the dazzleduck/* image repos, pull of the private
+# dazzleduck/base-jre).
 jobs:
   # Reads the version from the pom and refuses to go further if it is a
   # SNAPSHOT, or if it disagrees with the tag being released. Without this a
@@ -153,7 +158,7 @@ jobs:
   # produces a binary for the runner's own architecture. So each (image, arch) builds on a runner of
   # that arch; the reachability metadata is arch-independent and the arch-specific DuckDB .so is
   # selected by TARGETARCH in the Dockerfile. These jobs are intentionally NOT in github-release's
-  # needs, so a native build problem never blocks the core (jib + Central) release.
+  # needs, so a native build problem never blocks the core (jib) release.
   publish-native-image:
     name: Native ${{ matrix.image }} (${{ matrix.arch }})
     needs: verify
@@ -225,42 +230,9 @@ jobs:
             done
           done
 
-  # Central coordinates are immutable: once a version is published it can never be
-  # replaced or withdrawn. This runs only after the tag/pom cross-check in `verify`.
-  publish-central:
-    name: Publish to Maven Central
-    needs: verify
-    if: github.ref_type == 'tag'
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v4
-
-      # server-id writes the <server> entry the central-publishing plugin resolves via
-      # publishingServerId, and gpg-private-key imports the signing key into the runner.
-      - uses: actions/setup-java@v4
-        with:
-          java-version: '25'
-          distribution: 'temurin'
-          cache: 'maven'
-          server-id: central
-          server-username: CENTRAL_USERNAME
-          server-password: CENTRAL_PASSWORD
-          gpg-private-key: ${{ secrets.GPG_PRIVATE_KEY }}
-
-      # -Ddazzleduck.release=true activates the release-sign-artifacts profile, which signs
-      # every artifact; the source and javadoc jars Central requires are already bound to
-      # the verify phase in the root pom.
-      - name: Deploy to Central
-        env:
-          CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
-          CENTRAL_PASSWORD: ${{ secrets.CENTRAL_PASSWORD }}
-          MAVEN_GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
-        run: ./mvnw -B -ntp -DskipTests -Ddazzleduck.release=true deploy
-
   github-release:
     name: Create GitHub release
-    needs: [verify, publish-images, publish-central]
+    needs: [verify, publish-images]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     timeout-minutes: 10
