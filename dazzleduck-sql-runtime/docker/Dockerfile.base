@@ -55,7 +55,7 @@ javac -d /tmp/bake /tmp/bake/BakeExtensions.java
 java -cp "/app/libs/duckdb_jdbc-${DUCKDB_VERSION}.jar:/tmp/bake" BakeExtensions \
   /opt/duckdb/extensions /tmp/ducklake.duckdb_extension \
   "${DUCKDB_CORE_EXTENSIONS}" "${DUCKDB_COMMUNITY_EXTENSIONS}"
-# uid 1000 (the user Jib images run as) may INSTALL more; everyone else reads.
+# uid 1000 (consumers that run as a non-root user) may INSTALL more; everyone else reads.
 chmod -R u=rwX,g=rwX,o=rX /opt/duckdb/extensions
 SH
 
