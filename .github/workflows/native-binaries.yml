@@ -24,6 +24,9 @@ name: Native binaries (macOS, Windows)
 on:
   push:
     tags: ['v*']
+  # tag-release.yml starts it this way on the tag it creates: a tag pushed with GITHUB_TOKEN does not
+  # trigger the push event above. Dispatched on a tag ref it behaves exactly like a tag push.
+  workflow_dispatch:
   # Also on pull requests that change how these binaries are built, so a change is proven on real
   # macOS and Windows runners before a release depends on it. Nothing is attached to a release then.
   pull_request:
