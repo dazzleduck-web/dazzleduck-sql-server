@@ -86,6 +86,10 @@ new tag and never changes what an existing tag pulls. `DUCKLAKE_PATCH_RELEASE` m
 pom's `ducklake.patch.release`, and the sha256 defaults in `Dockerfile.base` are of that release's
 `linux_amd64` / `linux_arm64` assets — a release bump updates all three.
 
+Until a module's pom moves to a `-dazzleduck.N` tag it still bakes the patched DuckLake itself through
+Jib `extraDirectories`, so its image build passes `-Dducklake.extension.download.skip=false` and runs
+at least the `generate-resources` phase; without them jib fails on the missing extension directory.
+
 ### Pre-installed extensions
 
 The build downloads the DuckDB CLI of the same release (sha256-checked, deleted at the end of the
@@ -171,9 +175,9 @@ The image bakes in the patched DuckLake extension (see `dazzleduck-sql-ducklake-
 
 | Change | Rebuild base? | Rebuild app? |
 |--------|-------------|-------------|
-| DuckDB version bump | Yes — update `duckdb.version` in parent `pom.xml` (and the patched DuckLake, see `DUCKLAKE_PATCH.md`) | Yes |
+| DuckDB version bump | Yes — update `duckdb.version` in parent `pom.xml`, the `DUCKDB_CLI_SHA256_*` defaults in `Dockerfile.base` (of the new release's `duckdb_cli-linux-<arch>.zip`) and the patched DuckLake, see `DUCKLAKE_PATCH.md` | Yes |
 | Patched DuckLake release bump | Yes — update `ducklake.patch.release` in parent `pom.xml` and the sha256 defaults in `Dockerfile.base`; new tag | Yes |
-| Pre-installed extension list changed | Yes — `DUCKDB_CORE_EXTENSIONS` / `DUCKDB_COMMUNITY_EXTENSIONS` build args, as a new tag (`TAG_REVISION=r1 scripts/build-base-image.sh` appends `-r1`), never over an existing one | Yes |
+| Pre-installed extension list changed | Yes — edit the `DUCKDB_CORE_EXTENSIONS` / `DUCKDB_COMMUNITY_EXTENSIONS` defaults in `Dockerfile.base` (the script passes no build arg for them), as a new tag (`TAG_REVISION=r1 scripts/build-base-image.sh` appends `-r1`), never over an existing one | Yes |
 | Java version bump | Yes — update `JAVA_VERSION` arg | Yes |
 | `example/data` or `example/startup` changed | Yes | Yes |
 | Application code changed | No | Yes |

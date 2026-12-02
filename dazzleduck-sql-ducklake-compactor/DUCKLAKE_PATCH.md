@@ -197,8 +197,9 @@ build until the patch is rebuilt for that version. Steps:
      this is what `DuckLakePatchVersionTest` checks)
    - `ducklake.extension.cache.version` → the new DuckDB `library_version` string (from
      `pragma_version()`, e.g. `v2.0.0`), used for the extension cache directory name
-   - `dazzleduck-sql-runtime/docker/Dockerfile.base` → `DUCKLAKE_PATCH_RELEASE` and the two sha256
-     defaults (`sha256sum` of the release's `linux_amd64` / `linux_arm64` assets), then rebuild and
+   - `dazzleduck-sql-runtime/docker/Dockerfile.base` → `DUCKLAKE_PATCH_RELEASE`, the two DuckLake sha256
+     defaults (`sha256sum` of the release's `linux_amd64` / `linux_arm64` assets) and, on a DuckDB bump,
+     the two `DUCKDB_CLI_SHA256_*` defaults (of `duckdb_cli-linux-<arch>.zip`), then rebuild and
      publish `base-jre` (the runtime's `docker/README.md`, Step 1) and move the consumers to the new tag
 
 6. **Verify**: `./mvnw test -pl dazzleduck-sql-ducklake-compactor` should pass, and a Docker/Jib
