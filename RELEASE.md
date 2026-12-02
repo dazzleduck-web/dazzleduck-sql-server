@@ -49,6 +49,21 @@ gh pr create --repo dazzleduck-web/dazzleduck-sql-server --base main --title "re
 The bump should touch all 16 poms and nothing else. Wait for the pull request to be merged, then
 sync `main` again as in step 1.
 
+**Merging it cuts the release.** `.github/workflows/tag-release.yml` sees the non-SNAPSHOT version
+on `main`, creates the annotated tag `vX.Y.Z` on the merge commit, and starts `release.yml`,
+`native-binaries.yml` and `arrow2tsv.yml` on that tag. `release.yml` runs the full build and tests,
+publishes the Docker images (runtime, otel-collector, compactor and their native images) and
+creates the GitHub release. Maven artifacts are not published. What it does **not** do:
+
+- the `dazzleduck/dazzleduck-sql-scrapper` image, which `release.yml` does not build (see Open items);
+  publish it from the release commit with `./scripts/docker-publish.sh --module scrapper` if wanted
+- attaching the binaries when the release did not exist yet when their runs finished (step 6)
+- the release notes beyond GitHub's generated ones
+
+Run step 3 locally first if you want the javadoc check before merging. If the workflow fails after
+tagging, re-run it: it starts only the release workflows that have no run on the tag yet. Steps 4–5
+stay as the manual path; a tag already on another commit makes `tag-release.yml` do nothing.
+
 ### 3. Run the full test suite
 
 ```bash

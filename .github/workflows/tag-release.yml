@@ -1,0 +1,105 @@
+name: Tag release
+
+# Cuts a release when a release pull request (RELEASE.md, step 2) merges: when a push to main leaves
+# the parent pom on a non-SNAPSHOT version vX.Y.Z that has no tag yet, this tags that commit and
+# starts the workflows a tag push would have started.
+#
+# Those are started explicitly because a tag pushed with GITHUB_TOKEN does not trigger other
+# workflows (GitHub's rule against recursive runs), while a workflow_dispatch made with it does.
+# Dispatched on the tag's ref, they see github.ref_type == 'tag' and github.ref_name == vX.Y.Z,
+# exactly as on a tag push, so release.yml runs every job: the tag/pom cross-check, the images and
+# the GitHub release. No personal token or extra secret is needed.
+#
+# A push that leaves a -SNAPSHOT version, or a version already tagged on another commit (say,
+# tagged by hand), does nothing. Re-running this workflow for the same push is safe: when the tag
+# already points at this commit, it skips tagging and starts only the workflows that have no run on
+# the tag yet, so a run that failed between the tag and the dispatch can be finished by a re-run,
+# and release.yml is never started twice (it would re-push the images and fail creating the
+# GitHub release that already exists).
+# If tag protection rules cover v*, they must let GitHub Actions create tags.
+on:
+  push:
+    branches: [main]
+    paths: ['pom.xml']
+
+concurrency:
+  group: tag-release
+  cancel-in-progress: false
+
+permissions:
+  contents: write # push the tag
+  actions: write  # dispatch the release workflows
+
+jobs:
+  tag:
+    name: Tag and start the release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # existing tags
+
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '25'
+          distribution: 'temurin'
+          cache: 'maven'
+
+      - name: Decide whether this commit is a release
+        id: resolve
+        run: |
+          set -euo pipefail
+          version=$(./mvnw -B -ntp -q help:evaluate -Dexpression=project.version -DforceStdout)
+          echo "pom version: $version"
+          case "$version" in
+            *-SNAPSHOT) echo "Development version; nothing to release."; exit 0 ;;
+          esac
+          tag="v$version"
+          if git rev-parse -q --verify "refs/tags/$tag" > /dev/null; then
+            tagged="$(git rev-list -n1 "$tag")"
+            if [ "$tagged" != "$GITHUB_SHA" ]; then
+              echo "::notice::$tag already exists at $tagged, not this commit; nothing to do."
+              exit 0
+            fi
+            # A re-run of the push that created the tag: finish whatever did not start.
+            echo "::notice::$tag already points at this commit; starting any release workflow not yet run on it."
+            echo "existing=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Tag ${{ steps.resolve.outputs.tag }}
+        if: steps.resolve.outputs.tag != '' && steps.resolve.outputs.existing != 'true'
+        env:
+          TAG: ${{ steps.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$TAG" -m "$TAG" "$GITHUB_SHA"
+          git push origin "refs/tags/$TAG"
+
+      # release.yml publishes the images and the GitHub release; the other two build
+      # the macOS/Windows and arrow2tsv binaries and attach them to the release if it exists by
+      # then (otherwise RELEASE.md, step 6, attaches them from the runs' artifacts).
+      - name: Start the release workflows on ${{ steps.resolve.outputs.tag }}
+        if: steps.resolve.outputs.tag != ''
+        env:
+          TAG: ${{ steps.resolve.outputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          echo "### Release $TAG (\`$GITHUB_SHA\`)" >> "$GITHUB_STEP_SUMMARY"
+          for workflow in release.yml native-binaries.yml arrow2tsv.yml; do
+            # Runs on a tag ref (pushed or dispatched) list the tag as their branch.
+            runs="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow "$workflow" --branch "$TAG" \
+              --limit 1 --json databaseId --jq 'length')"
+            if [ "$runs" != "0" ]; then
+              echo "$workflow already has a run on $TAG; not starting it again."
+              echo "- $workflow: already run, skipped" >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
+            gh workflow run "$workflow" --repo "$GITHUB_REPOSITORY" --ref "$TAG"
+            echo "started $workflow on $TAG"
+            echo "- $workflow: started" >> "$GITHUB_STEP_SUMMARY"
+          done
