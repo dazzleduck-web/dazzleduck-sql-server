@@ -95,15 +95,19 @@ at least the `generate-resources` phase; without them jib fails on the missing e
 The build downloads the DuckDB CLI of the same release (sha256-checked, deleted at the end of the
 same `RUN`) and uses it, in this order:
 
-1. `INSTALL` `httpfs`, `postgres_scanner`, `arrow`, `cache_httpfs` and `jev` (the
-   `DUCKDB_CORE_EXTENSIONS` / `DUCKDB_COMMUNITY_EXTENSIONS` build args; `arrow` brings `nanoarrow`
-   with it) into `/opt/duckdb/extensions` with **signature checks on**: nothing unsigned is allowed
-   while DuckDB's repositories are being fetched.
+1. `INSTALL` `httpfs`, `postgres_scanner`, `nanoarrow` and `arrow` (the
+   `DUCKDB_CORE_EXTENSIONS` / `DUCKDB_COMMUNITY_EXTENSIONS` build args) into
+   `/opt/duckdb/extensions` with **signature checks on**: nothing unsigned is allowed while DuckDB's
+   repositories are being fetched. `arrow` is a thin shim that loads `nanoarrow`; `nanoarrow` is
+   listed explicitly so it is installed here, signature-checked, not by `LOAD arrow` later.
+   The base carries only what DuckLake and the dazzleduck images need; an extension one consumer
+   needs (analytics-search's `jev` and `cache_httpfs`, say) is installed in that consumer's image.
 2. Download the patched DuckLake (sha256-checked) into the `<library_version>/<platform>` directory
    the engine itself reports through `pragma_version()` / `pragma_platform()`, so the directory
    cannot drift from the DuckDB in the image.
 3. `LOAD` every one of them with `autoinstall_known_extensions=false`; unsigned is allowed for this
-   step only. The build fails unless each is loaded and loaded from the baked directory. The
+   step only. The build fails unless each is loaded and loaded from the baked directory, and if the
+   step writes any extension file (a nested install would bypass the signature check). The
    versions it loaded are written to `/opt/duckdb/extensions/manifest.csv`, since community
    extensions are re-released for the same DuckDB version and two builds of one tag could differ.
 
@@ -116,7 +120,7 @@ Layout in the image:
 
 | Path | What |
 |---|---|
-| `/opt/duckdb/extensions/<library_version>/linux_<arch>/` | The extensions; owned by uid 1000, owner- and group-writable, world-readable |
+| `/opt/duckdb/extensions/<library_version>/linux_<arch>/` | The extensions; owned by root, read-only for every other user |
 | `/opt/duckdb/extensions/manifest.csv` | `extension_name,extension_version` of everything baked, as loaded at build time |
 | `/root/.duckdb/extensions` | Symlink to it, for images that run as root |
 | `~1000/.duckdb/extensions` | Symlink to it, for images that run as uid 1000 (noble's own uid-1000 user; created as `duckdb` if the base has none) |
@@ -130,7 +134,11 @@ For images built on it:
 - Load with plain `LOAD <name>`: no `INSTALL`, no network. An explicit `INSTALL <name>` on a
   baked extension finds the file and keeps it, but on a missing one it downloads whatever
   `autoinstall_known_extensions` says (that setting only governs implicit loads), so drop
-  `INSTALL` from startup scripts. uid 1000 can still `INSTALL` an extension that is not baked.
+  `INSTALL` from startup scripts. The directory is read-only for non-root users: `LOAD` and an
+  `INSTALL` of a baked extension only read it, but installing anything else at runtime fails. Bake
+  extra extensions in your own image's build instead (as root, signature checks on). Read-only is
+  deliberate: with `allow_unsigned_extensions=true`, `LOAD` runs whatever file is there, so a
+  directory the runtime user could write would turn any file write into native code execution.
 - `allow_unsigned_extensions=true` as a **connection property** (the patched DuckLake is not signed
   with DuckDB Labs' key); `autoinstall_known_extensions=false` so an extension used without a
   `LOAD` fails instead of being fetched.
