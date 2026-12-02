@@ -60,7 +60,7 @@ All settings live under the `dazzleduck_sql_compaction` HOCON root in `applicati
 |-----|---------|-------------|
 | `databases` | `[]` | DuckLake catalog names to compact (must be attached via startup script) |
 | `compaction_tiers` | see below | Compaction tiers, keyed by tier name (see below) |
-| `housekeeping_enabled` | `true` | Runs housekeeping (the delete-file rewrite, snapshot expiry, orphaned-file cleanup) in this process. Exactly one compactor per catalog should: the table lease that keeps the rewrite off a table being merged is in-process, and expiry and cleanup are catalog-wide. With the tiers on separate servers, keep it on the minor server and set `false` on the others; a server with it off opens no housekeeping instance and gives its memory and spill share (12%) to its tiers. Even then the lease does not reach across servers, so a delete-file rewrite on the housekeeping server can overlap a merge of the same table on another. DuckLake's conflict check aborts one of the two and it is retried next cycle: expect an occasional `TRANSACTION_CONFLICT` failure in the run log, not data loss. Enable `data_retention` on exactly one server per catalog too, the one that runs housekeeping (it is configured separately and is not turned off by this flag). The file-count gauges are unaffected |
+| `housekeeping_enabled` | `true` | Runs housekeeping (the delete-file rewrite, snapshot expiry, orphaned-file cleanup) in this process. Exactly one compactor per catalog should: the table lease that keeps the rewrite off a table being merged is in-process, and expiry and cleanup are catalog-wide. With the tiers on separate servers, keep it on the minor server and set `false` on the others; a server with it off opens no housekeeping instance and gives its memory and spill share (12%) to its tiers. Even then the lease does not reach across servers, so a delete-file rewrite on the housekeeping server can overlap a merge of the same table on another. DuckLake's conflict check aborts one of the two, and nothing is lost, but the loser's work is: the one that commits second fails with `TRANSACTION_CONFLICT` and retries next cycle. A long major or mega merge of a table that takes steady deletes can lose to the shorter rewrite cycle after cycle and back off; watch those tiers' `failures_by_class`, and if it happens, set `rewrite_deletes_enabled = false` on the housekeeping server (expiry and cleanup keep running) or put the tiers back on one server. Enable `data_retention` on exactly one server per catalog too, the one that runs housekeeping (it is configured separately and is not turned off by this flag). The file-count gauges are unaffected |
 | `housekeeping_frequency` | `5 minutes` | How often to expire snapshots and delete orphaned files |
 | `housekeeping_connection_settings` | `[]` | Raw SQL run on housekeeping's connection right after opening it — independent of any tier |
 | `snapshot_retention` | `15 minutes` | Expire snapshots older than this during housekeeping |
@@ -451,7 +451,8 @@ back to file defaults would hide a broken override source.
 stats: one nested object per configured tier (`totalCompactions`, `currentFiles`, `loop`, and
 `telemetry` for its latest table call) plus whole-catalog totals (`totalFailedCycles`,
 `totalFilesCompacted`, `totalFilesRewritten`, `lastSuccessTime`, `currentTotalFiles`,
-`unexpiredSnapshots`). A tier's `loop` shows its `state` (`STARTING`, `RUNNING`, `REFUSED` with the
+`unexpiredSnapshots`, -1 until housekeeping's first expiry and always on a server with
+`housekeeping_enabled = false`). A tier's `loop` shows its `state` (`STARTING`, `RUNNING`, `REFUSED` with the
 reason, `STOPPED`), its last pass, queue, carry-over, back-offs, starved and stale tables, the
 tables it skips as `oversized` and those it merges with a lowered target (`reduced`), the catalog
 timeout it sizes calls by, its threads and `duckdb_memory()`.
@@ -593,7 +594,7 @@ Micrometer metrics are emitted via the logging registry by default, and over OTL
 | `ducklake.compaction.duration` | `type` (tier name, or `housekeeping`), `step` (discover/merge/rewrite_deletes/expire/cleanup), `database` | Time per step |
 | `ducklake.compaction.cycles` | `tier`, `database` | Successful table calls of this tier |
 | `ducklake.compaction.cycles_by_outcome` | `tier`, `database`, `outcome` (SUCCESS/EMPTY/FAILED) | Table calls by outcome |
-| `ducklake.compaction.failures` | `type` (tier name, or `housekeeping`/`retention`), `database` | Calls, refreshes and cycles that ended in an exception |
+| `ducklake.compaction.failures` | `type` (tier name, or `housekeeping`/`retention`), `database` | Calls, refreshes and cycles that ended in an exception. No `housekeeping` series with `housekeeping_enabled = false` |
 | `ducklake.compaction.failures_by_class` | `class`, `database` | Failures by cause, including `PLANNING` |
 | `ducklake.compaction.commits` | `tier`, `database` | Calls that committed a merge, one snapshot each; its rate is the commits per minute expiry must keep up with |
 | `ducklake.compaction.passes` / `pass_age` | `tier`, `database` | Completed passes, and seconds since the last one |
@@ -602,9 +603,9 @@ Micrometer metrics are emitted via the logging registry by default, and over OTL
 | `ducklake.compaction.queue` / `carry_over` / `backoffs` | `tier`, `database` | Tables the latest pass listed, left for the next pass, and backed off |
 | `ducklake.compaction.max_compacted_files` / `cap` | `tier`, `database` | The static cap, and the cap the latest call was given |
 | `ducklake.compaction.table.files_waiting` / `oldest_wait` / `starved` / `backoff` | `tier`, `database`, `table` | One table's state in one tier |
-| `ducklake.snapshots.unexpired` | `database` | Snapshots left after housekeeping's latest expiry |
+| `ducklake.snapshots.unexpired` | `database` | Snapshots left after housekeeping's latest expiry. Not registered with `housekeeping_enabled = false` |
 | `ducklake.process.rss_bytes` / `memory_limit_bytes` | — | Process RSS and the container's memory limit |
 | `ducklake.files.compacted` | `database` | Total files compacted, across all tiers |
-| `ducklake.files.rewritten` | `database` | Total data files rewritten by housekeeping to drop their delete files (`rewrite_deletes` step) |
+| `ducklake.files.rewritten` | `database` | Total data files rewritten by housekeeping to drop their delete files (`rewrite_deletes` step). Not registered with `housekeeping_enabled = false` |
 | `ducklake.files.total` | `database` | Total active Parquet files |
 | `ducklake.files.by_tier` | `tier`, `database` | Active files in this tier's file-size range |

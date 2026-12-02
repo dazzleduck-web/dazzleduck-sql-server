@@ -46,9 +46,11 @@ public class Main {
             }
 
             CompactionConfig config = CompactionConfig.from(withOverrides(rawConfig));
+            config.housekeepingWarnings().forEach(logger::warn);
 
             List<String> tierNames = config.tiers().stream().map(CompactionTier::name).toList();
-            CompactionState state = new CompactionState(telemetry.registry(), config.databases(), tierNames);
+            CompactionState state = new CompactionState(telemetry.registry(), config.databases(), tierNames,
+                    config.housekeepingEnabled());
             // Every DuckDB instance spills to its own directory under one root, created and checked (SpillBudget)
             SpillBudget spill = SpillBudget.create(config.spillDirectory(), config.spillMaxSize());
             DuckDbTierCompactor tierCompactor = new DuckDbTierCompactor(startupScript, state, config.databases().size(), spill);

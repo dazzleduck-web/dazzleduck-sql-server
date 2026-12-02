@@ -62,6 +62,8 @@ public class CompactionState {
 
     private final MeterRegistry registry;
     private final List<String> tierNames;
+    // false with housekeeping_enabled = false: housekeeping's series are not registered
+    private final boolean housekeeping;
     private final Instant serviceStart = Instant.now();
 
     // Per-database, per-tier successful-cycle counters (also back Micrometer FunctionCounters)
@@ -122,8 +124,20 @@ public class CompactionState {
     private final ConcurrentHashMap<String, AtomicReference<Instant>> lastRunTimes = new ConcurrentHashMap<>();
 
     public CompactionState(MeterRegistry registry, List<String> databases, List<String> tierNames) {
+        this(registry, databases, tierNames, true);
+    }
+
+    /**
+     * With {@code housekeeping} false ({@code housekeeping_enabled = false}), the series only
+     * housekeeping feeds (unexpired snapshots, files rewritten, housekeeping failures) are not
+     * registered, so a server that never runs it does not report a permanent -1 or 0 that a
+     * dashboard summing across servers would count.
+     */
+    public CompactionState(MeterRegistry registry, List<String> databases, List<String> tierNames,
+                           boolean housekeeping) {
         this.registry = registry;
         this.tierNames = tierNames;
+        this.housekeeping = housekeeping;
         databases.forEach(this::registerDatabase);
         // Process-wide peak RSS (VmHWM) — one series, updated by whichever cycle sampled it last.
         Gauge.builder(RSS_PEAK_METRIC, rssPeakBytes, AtomicLong::get)
@@ -240,10 +254,12 @@ public class CompactionState {
         AtomicLong total = totalFiles.computeIfAbsent(db, k -> new AtomicLong(0));
         AtomicLong filesCompactedTotal  = filesCompacted.computeIfAbsent(db, k -> new AtomicLong(0));
         AtomicLong unexpired = unexpiredSnapshots.computeIfAbsent(db, k -> new AtomicLong(-1));
-        Gauge.builder(UNEXPIRED_SNAPSHOTS_METRIC, unexpired, AtomicLong::get)
-                .description("Snapshots left in the catalog after housekeeping's latest expiry; -1 before one")
-                .tag("database", db)
-                .register(registry);
+        if (housekeeping) {
+            Gauge.builder(UNEXPIRED_SNAPSHOTS_METRIC, unexpired, AtomicLong::get)
+                    .description("Snapshots left in the catalog after housekeeping's latest expiry; -1 before one")
+                    .tag("database", db)
+                    .register(registry);
+        }
         AtomicLong filesRewrittenTotal  = filesRewritten.computeIfAbsent(db, k -> new AtomicLong(0));
         AtomicReference<Instant> lastSuccess =
                 lastSuccessTimes.computeIfAbsent(db, k -> new AtomicReference<>());
@@ -251,12 +267,15 @@ public class CompactionState {
 
         // Every kind (each tier, plus housekeeping) is registered up front so a zero is visible
         // rather than a missing series.
-        failureCounters(db).forEach((kind, failures) ->
+        failureCounters(db).forEach((kind, failures) -> {
+            if (housekeeping || !kind.equals(HOUSEKEEPING_KIND)) {
                 FunctionCounter.builder(FAILURE_COUNT_METRIC, failures, AtomicLong::doubleValue)
                         .description("Cycles that ended in an exception")
                         .tag("database", db)
                         .tag("type", kind)
-                        .register(registry));
+                        .register(registry);
+            }
+        });
 
         // Falls back to service start so a compactor that has never succeeded reports a climbing
         // age rather than a healthy-looking zero — this gauge is what an alert should watch.
@@ -274,10 +293,12 @@ public class CompactionState {
                 .tag("database", db)
                 .register(registry);
 
-        FunctionCounter.builder(FILES_REWRITTEN_METRIC, filesRewrittenTotal, AtomicLong::doubleValue)
-                .description("Total data files rewritten by housekeeping to drop their delete files")
-                .tag("database", db)
-                .register(registry);
+        if (housekeeping) {
+            FunctionCounter.builder(FILES_REWRITTEN_METRIC, filesRewrittenTotal, AtomicLong::doubleValue)
+                    .description("Total data files rewritten by housekeeping to drop their delete files")
+                    .tag("database", db)
+                    .register(registry);
+        }
 
         Gauge.builder(TOTAL_FILES_METRIC, total, AtomicLong::get)
                 .description("Total active files")
