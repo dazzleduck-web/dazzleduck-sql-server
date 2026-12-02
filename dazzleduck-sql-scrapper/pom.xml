@@ -121,7 +121,7 @@
                 <version>3.5.1</version>
                 <configuration>
                     <from>
-                        <image>dazzleduck/base-jre:${java.runtime.version}-noble-duckdb-${duckdb.version}</image>
+                        <image>${base.jre.image}</image>
                         <platforms>
                             <platform>
                                 <os>linux</os>

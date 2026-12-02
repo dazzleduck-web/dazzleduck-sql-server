@@ -100,45 +100,33 @@ image.
 
 ## How the images consume it
 
-Neither the native Dockerfile nor the Jib packaging talks to the ducklake fork's git repo — both
-just download the two published release assets and place them at the exact local path DuckDB
-resolves `LOAD ducklake` from: `~/.duckdb/extensions/<ducklake.extension.cache.version>/linux_<arch>/ducklake.duckdb_extension`.
+Neither the base image nor the native Dockerfiles talk to the ducklake fork's git repo — both
+just download the published release assets and place them where DuckDB resolves `LOAD ducklake`
+from: `<extension_directory>/<ducklake.extension.cache.version>/linux_<arch>/ducklake.duckdb_extension`.
 
 - **`dazzleduck/base-jre`** (`dazzleduck-sql-runtime/docker/Dockerfile.base`) bakes it, together
   with the core and community extensions the images load, into `/opt/duckdb/extensions`, linked
   from both root's and uid 1000's `~/.duckdb/extensions` — one place that every image built on it
   inherits (see the runtime's `docker/README.md`, "Pre-installed extensions"). The sha256 of each
   linux asset is pinned there and checked at build time, and the base tag carries the patch
-  release (`…-duckdb-1.5.6.0-dazzleduck.5`), so a bump is a new tag. The Jib mechanism below
-  predates it and must go in the **same** change that moves a module to such a tag: its
-  `extraDirectories` entry for `/root/.duckdb/extensions/...` is a directory entry in the image
-  layer, which replaces the base's symlink with a real directory holding only `ducklake`, hiding
-  every other baked extension. The native Dockerfiles build on `debian:12-slim`, not on
-  `base-jre`, and keep their own download.
+  release (`…-duckdb-1.5.6.0-dazzleduck.5`), so a bump is a new tag.
+- **Jib images** (runtime, otel-collector, compactor, scrapper) build on that base through the
+  parent pom's `base.jre.image`
+  (`dazzleduck/base-jre:${java.runtime.version}-noble-duckdb-${duckdb.version}-${ducklake.patch.name}`)
+  and add nothing under `/root/.duckdb`. A Jib `extraDirectories` entry there would be a directory
+  entry in the image layer, replacing the base's symlink with a real directory and hiding the
+  baked extensions. A startup script's `INSTALL ducklake` finds the baked file and keeps it, and
+  autoloading (for example on `ATTACH 'ducklake:...'`) loads it too.
+  `DuckLakePatchVersionTest` checks that `ducklake.patch.name` matches `ducklake.patch.release`.
+- The native Dockerfiles build on `debian:12-slim`, not on `base-jre`, and keep their own download.
 - **`Dockerfile.native`** (this module's and the otel-collector's) reads `ducklake.patch.release` and `ducklake.extension.cache.version`
   from the pom, `curl`s the matching-arch asset into that path, then a small Java program opens its
   verification connection with `allow_unsigned_extensions=true` as a **connection property** (not a
   `SET` statement — see "Runtime enablement" above) and calls `LOAD ducklake` to confirm it loads
   before baking it into the runtime stage.
-- **Jib packaging** runs the parent pom's `download-patched-ducklake-extension` execution (an
-  `exec-maven-plugin` execution in `pluginManagement`, run by every module that declares the plugin:
-  the compactor, the runtime and the otel-collector), bound to `generate-resources`,
-  that `curl`s the asset for whichever `jib.architecture` is being built into
-  `target/ducklake-extension/linux_<arch>/`, then Jib's `extraDirectories` copies that arch's
-  subdirectory into the image at the same cache path (each module's jib configuration). A startup
-  script's `INSTALL ducklake` finds the extension already in place and keeps it, and autoloading
-  (for example on `ATTACH 'ducklake:...'`) loads it too. This download is **skipped by default**
-  (`ducklake.extension.download.skip=true`) since `generate-resources` also runs for plain
-  `test`/`install`/`verify` and the native profile's own `package`, none of which need this ~36MB
-  asset — callers that actually build the jib image pass
-  `-Dducklake.extension.download.skip=false` (see `release.yml`, `scripts/docker-publish.sh`, the
-  module READMEs, `.claude/commands/publish-docker.md`). A bare `jib:dockerBuild` runs no
-  lifecycle phase, so it also needs `generate-resources` before it. Without the download, jib fails
-  on the missing `target/ducklake-extension/linux_<arch>` directory rather than building an image
-  with the stock extension.
 
-Both paths therefore need re-running (a normal Docker/Jib build) whenever the release tag changes
-— nothing else to wire up.
+A new release tag therefore means: publish a new `base-jre` tag, bump `ducklake.patch.release` and
+`ducklake.patch.name` together, and rebuild the images (Jib and native).
 
 ## Updating the patch (e.g. a DuckDB version bump)
 
@@ -192,7 +180,8 @@ build until the patch is rebuilt for that version. Steps:
    ```
 
 5. **Update this repo's pins** in the parent `pom.xml`:
-   - `ducklake.patch.release` → the new release tag
+   - `ducklake.patch.release` → the new release tag, and `ducklake.patch.name` → its suffix
+     (e.g. `dazzleduck.6`), which names the `base-jre` tag the Jib images use
    - `ducklake.patch.built.for.duckdb.version` → the new `duckdb.version` (must match exactly —
      this is what `DuckLakePatchVersionTest` checks)
    - `ducklake.extension.cache.version` → the new DuckDB `library_version` string (from
@@ -200,10 +189,11 @@ build until the patch is rebuilt for that version. Steps:
    - `dazzleduck-sql-runtime/docker/Dockerfile.base` → `DUCKLAKE_PATCH_RELEASE`, the two DuckLake sha256
      defaults (`sha256sum` of the release's `linux_amd64` / `linux_arm64` assets) and, on a DuckDB bump,
      the two `DUCKDB_CLI_SHA256_*` defaults (of `duckdb_cli-linux-<arch>.zip`), then rebuild and
-     publish `base-jre` (the runtime's `docker/README.md`, Step 1) and move the consumers to the new tag
+     publish `base-jre` (the runtime's `docker/README.md`, Step 1) **before** merging the pom change,
+     since `base.jre.image` points the Jib builds at the new tag
 
-6. **Verify**: `./mvnw test -pl dazzleduck-sql-ducklake-compactor` should pass, and a Docker/Jib
-   build should complete without a 404 on the extension download.
+6. **Verify**: `./mvnw test -pl dazzleduck-sql-ducklake-compactor` should pass, and a Jib build
+   should pull the new base tag and `LOAD ducklake` should report the new build's version.
 
 ## Retiring the patch
 
@@ -212,13 +202,11 @@ DuckDB release's pinned DuckLake commit already contains them, this whole mechan
 
 - Both `Dockerfile.native` files (this module's and the otel-collector's): replace the
   `curl`-and-place block with a plain `INSTALL ducklake` again.
-- Parent `pom.xml`: remove the `download-patched-ducklake-extension` execution and the
-  `ducklake.patch.*`/`ducklake.extension.cache.version`/`ducklake.extension.download.skip`
-  properties. In the compactor, runtime and otel-collector poms, remove the patched-extension
-  `extraDirectories` path and the bare `exec-maven-plugin` declaration that only runs the download.
+- `Dockerfile.base`: drop the patched-DuckLake download (`DUCKLAKE_PATCH_RELEASE` and its sha256
+  args) and add `ducklake` to `DUCKDB_CORE_EXTENSIONS`, so it is installed signed; publish a new
+  `base-jre` tag.
+- Parent `pom.xml`: remove the `ducklake.patch.*` properties and point `base.jre.image` at that
+  new tag. `ducklake.extension.cache.version` can go once no native Dockerfile reads it.
 - `RawConnections.java`: remove the `allow_unsigned_extensions` connection property.
 - Delete `src/main/resources/duckdb.properties` in the compactor, the runtime and the otel-collector.
 - Delete `DuckLakePatchVersionTest` and `src/test/resources-filtered/`.
-- Revert the `-Dducklake.extension.download.skip=false` flag (and the `generate-resources` phase
-  added for it) in `release.yml`, `scripts/docker-publish.sh`, `CLAUDE.md`, the module READMEs, the
-  example docker-compose comments, and `.claude/commands/publish-docker.md`.

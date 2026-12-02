@@ -86,9 +86,10 @@ new tag and never changes what an existing tag pulls. `DUCKLAKE_PATCH_RELEASE` m
 pom's `ducklake.patch.release`, and the sha256 defaults in `Dockerfile.base` are of that release's
 `linux_amd64` / `linux_arm64` assets — a release bump updates all three.
 
-Until a module's pom moves to a `-dazzleduck.N` tag it still bakes the patched DuckLake itself through
-Jib `extraDirectories`, so its image build passes `-Dducklake.extension.download.skip=false` and runs
-at least the `generate-resources` phase; without them jib fails on the missing extension directory.
+The Jib images use this tag through the parent pom's `base.jre.image`, which is built from
+`java.runtime.version`, `duckdb.version` and `ducklake.patch.name` (the release without its
+`v<duckdb>-` prefix). Publish the tag before merging a pom change that points at it, or the Jib
+builds fail to pull their base.
 
 ### Pre-installed extensions
 
@@ -164,18 +165,18 @@ For images built on it:
 
 Run from the repo root (`dazzleduck-sql-server/`).
 
-The image bakes in the patched DuckLake extension (see `dazzleduck-sql-ducklake-compactor/DUCKLAKE_PATCH.md`). Its download is skipped by default, so image builds pass `-Dducklake.extension.download.skip=false` and run at least the `generate-resources` phase; without them jib fails on the missing extension directory.
+The patched DuckLake extension (see `dazzleduck-sql-ducklake-compactor/DUCKLAKE_PATCH.md`) and the other DuckDB extensions the images load come from the base image (`base.jre.image` in the parent pom), so no extra flag or download step is needed.
 
 ### Build and push to Docker Hub (CI/CD)
 
 ```bash
-./mvnw clean package jib:build -pl dazzleduck-sql-runtime -am -DskipTests -Dducklake.extension.download.skip=false
+./mvnw clean package jib:build -pl dazzleduck-sql-runtime -am -DskipTests
 ```
 
 ### Build to local Docker daemon only (development)
 
 ```bash
-./mvnw clean package jib:dockerBuild -pl dazzleduck-sql-runtime -am -DskipTests -Dducklake.extension.download.skip=false
+./mvnw clean package jib:dockerBuild -pl dazzleduck-sql-runtime -am -DskipTests
 ```
 
 > Defaults to `amd64`, which works on Intel/AMD Linux, Windows, and Apple Silicon (via Rosetta 2).
@@ -184,7 +185,7 @@ The image bakes in the patched DuckLake extension (see `dazzleduck-sql-ducklake-
 ### Build only the runtime module (if other modules are already built)
 
 ```bash
-./mvnw generate-resources jib:dockerBuild -pl dazzleduck-sql-runtime -DskipTests -Dducklake.extension.download.skip=false
+./mvnw jib:dockerBuild -pl dazzleduck-sql-runtime -DskipTests
 ```
 
 ---
