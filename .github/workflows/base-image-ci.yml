@@ -1,0 +1,106 @@
+name: Base image CI
+
+# Builds dazzleduck/base-jre (dazzleduck-sql-runtime/docker/Dockerfile.base) for both architectures,
+# each on a runner of its own arch (no QEMU), and checks the result. It never pushes: publishing stays
+# with scripts/build-base-image.sh (see the runtime's docker/README.md, Step 1).
+#
+# The Dockerfile's own load check already fails the build unless every extension loads from
+# /opt/duckdb/extensions and nothing is installed unsigned. This job adds what that check cannot
+# see from inside the build: the image's final ownership and permissions, the $HOME links, and that
+# no build leftovers remain in /tmp.
+on:
+  pull_request:
+    paths: &paths
+      - 'dazzleduck-sql-runtime/docker/Dockerfile.base'
+      - 'scripts/build-base-image.sh'
+      - 'example/data/**'
+      - 'example/startup/**'
+      # The root pom sets duckdb.version and ducklake.patch.release, both passed to the build.
+      - 'pom.xml'
+      - '.github/workflows/base-image-ci.yml'
+  push:
+    branches: [main]
+    paths: *paths
+  workflow_dispatch:
+
+concurrency:
+  group: base-image-ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: base-jre (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      IMAGE: base-jre-ci:${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # Same pom properties and build args as scripts/build-base-image.sh, so CI builds what the
+      # script would publish. A ducklake.patch.release bump without new sha256 defaults in
+      # Dockerfile.base fails here, at the checksum.
+      - name: Read versions from pom.xml
+        run: |
+          prop() { sed -n "s:.*<$1>\(.*\)</$1>.*:\1:p" pom.xml | head -1; }
+          {
+            echo "JAVA_VERSION=$(prop java.runtime.version)"
+            echo "DUCKDB_VERSION=$(prop duckdb.version)"
+            echo "DUCKLAKE_PATCH_RELEASE=$(prop ducklake.patch.release)"
+          } | tee -a "$GITHUB_ENV"
+
+      - name: Build
+        run: |
+          docker buildx build --load --progress=plain \
+            --platform "linux/${{ matrix.arch }}" \
+            --build-arg "JAVA_VERSION=$JAVA_VERSION" \
+            --build-arg "DUCKDB_VERSION=$DUCKDB_VERSION" \
+            --build-arg "DUCKLAKE_PATCH_RELEASE=$DUCKLAKE_PATCH_RELEASE" \
+            --tag "$IMAGE" \
+            --file dazzleduck-sql-runtime/docker/Dockerfile.base .
+
+      - name: Check the image
+        run: |
+          docker run --rm "$IMAGE" sh -eu -c '
+            EXT=/opt/duckdb/extensions
+            echo "--- manifest"; cat "$EXT/manifest.csv"
+            for e in ducklake postgres_scanner httpfs nanoarrow arrow; do
+              grep -q "^$e," "$EXT/manifest.csv" || { echo "missing from manifest: $e" >&2; exit 1; }
+            done
+
+            echo "--- everything under $EXT is root-owned and not group/world-writable"
+            bad="$(find "$EXT" \( ! -user root -o -perm /022 \) -print)"
+            [ -z "$bad" ] || { echo "$bad" >&2; exit 1; }
+
+            echo "--- \$HOME links for root and uid 1000"
+            home="$(getent passwd 1000 | cut -d: -f6)"
+            for l in /root/.duckdb/extensions "$home/.duckdb/extensions"; do
+              [ "$(readlink "$l")" = "$EXT" ] || { echo "$l does not link to $EXT" >&2; exit 1; }
+            done
+
+            echo "--- no build leftovers in /tmp"
+            left="$(ls -A /tmp | grep -v "^hsperfdata_" || true)"
+            [ -z "$left" ] || { echo "$left" >&2; exit 1; }
+            for t in zip unzip; do
+              ! command -v "$t" >/dev/null || { echo "$t left installed" >&2; exit 1; }
+            done
+          '
+
+          echo "--- uid 1000 can read but not write the extensions"
+          docker run --rm -u 1000 -e HOME=/tmp "$IMAGE" sh -eu -c '
+            d=$(dirname "$(find /opt/duckdb/extensions -name ducklake.duckdb_extension)")
+            cat "$d/ducklake.duckdb_extension" > /dev/null
+            if touch "$d/probe" 2>/dev/null; then echo "uid 1000 can write $d" >&2; exit 1; fi
+          '
+          docker image inspect "$IMAGE" --format 'labels: {{json .Config.Labels}}  size: {{.Size}}'
