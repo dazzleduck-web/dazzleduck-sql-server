@@ -15,7 +15,9 @@ import java.util.List;
  *
  * <ul>
  *   <li>Tier instances: {@link #TIERS} (70%), split by {@code memory_share}</li>
- *   <li>Housekeeping (delete-file rewrite, expiry, cleanup): {@link #HOUSEKEEPING} (12%)</li>
+ *   <li>Housekeeping (delete-file rewrite, expiry, cleanup): {@link #HOUSEKEEPING} (12%). With
+ *       {@code housekeeping_enabled = false} no housekeeping instance is opened and the tiers get its
+ *       share as well ({@link #tiersShare})</li>
  *   <li>Data retention: {@link #RETENTION} (12%)</li>
  *   <li>The file-count gauges: {@link #FILE_COUNTS} (4%)</li>
  * </ul>
@@ -49,6 +51,14 @@ final class MemoryBudget {
     static final long OUTSIDE_LIMIT_FIXED_BYTES = 64L << 20;
 
     private MemoryBudget() {
+    }
+
+    /**
+     * The tiers' share of the DuckDB pool: {@link #TIERS}, plus {@link #HOUSEKEEPING} when this process
+     * runs no housekeeping ({@code housekeeping_enabled = false}), so that share is not left idle.
+     */
+    static double tiersShare(CompactionConfig config) {
+        return config.housekeepingEnabled() ? TIERS : TIERS + HOUSEKEEPING;
     }
 
     /** The memory the JVM is budgeted: its maximum heap, at most a share of the total, and its overhead. */
@@ -116,9 +126,10 @@ final class MemoryBudget {
         long heap = maxHeapBytes <= 0 || maxHeapBytes == Long.MAX_VALUE ? 0 : maxHeapBytes;
         int databases = Math.max(1, config.databases().size());
         long perDatabase = 0;
+        double tiersShare = tiersShare(config);
         for (CompactionTier tier : config.tiers()) {
             if (tier.enabled()) {
-                perDatabase += footprintBytes(limitOf(tier.connectionSettings(), TIERS * tier.memoryShare(), databases, pool));
+                perDatabase += footprintBytes(limitOf(tier.connectionSettings(), tiersShare * tier.memoryShare(), databases, pool));
             }
         }
         if (config.housekeepingEnabled()) {

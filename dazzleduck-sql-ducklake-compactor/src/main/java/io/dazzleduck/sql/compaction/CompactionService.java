@@ -110,15 +110,22 @@ public class CompactionService implements Closeable {
                 }
             }
         }
-        // Housekeeping, the file-count refresh and data retention share this pool: one thread per job
-        // per database, so a long retention delete or a rewrite waiting on a lease holds up neither.
-        int jobsPerDatabase = dataRetention != null ? 3 : 2;
         this.housekeepingScheduler = Executors.newScheduledThreadPool(
-                Math.max(1, config.databases().size() * jobsPerDatabase), r -> {
+                Math.max(1, config.databases().size()
+                        * schedulerJobsPerDatabase(config.housekeepingEnabled(), dataRetention != null)), r -> {
                     Thread t = new Thread(r, "housekeeping");
                     t.setDaemon(false);
                     return t;
                 });
+    }
+
+    /**
+     * The scheduler's threads per database: one per job it runs, so a long retention delete or a
+     * rewrite waiting on a lease holds up neither. The file-count refresh always runs; housekeeping
+     * only with {@code housekeeping_enabled}, retention only when given.
+     */
+    static int schedulerJobsPerDatabase(boolean housekeeping, boolean retention) {
+        return 1 + (housekeeping ? 1 : 0) + (retention ? 1 : 0);
     }
 
     private TierLoop newLoop(String db, CompactionTier tier) {

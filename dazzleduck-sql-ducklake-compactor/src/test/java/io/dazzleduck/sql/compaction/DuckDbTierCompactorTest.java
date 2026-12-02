@@ -324,6 +324,11 @@ class DuckDbTierCompactorTest {
         DuckDbTierCompactor twoDbs = new DuckDbTierCompactor(startup, state, 8, 2, 4_000_000_000L);
         assertEquals(506_312_908L, twoDbs.defaultMemoryLimitBytes(minor), 2);
         assertEquals(618_312_908L, oneDb.defaultMemoryLimitBytes(minor.withMemoryShare(0.3)), 2);
+        // housekeeping_enabled = false: Main gives the tiers housekeeping's 12% as well
+        oneDb.useMemoryShare(MemoryBudget.TIERS + MemoryBudget.HOUSEKEEPING);
+        assertEquals(1_258_312_908L, oneDb.defaultMemoryLimitBytes(minor), 2, "(82% x 0.5 x 4 GB - 64 MiB) / 1.25");
+        oneDb.useMemoryShare(MemoryBudget.TIERS);
+        assertThrows(IllegalArgumentException.class, () -> oneDb.useMemoryShare(0));
         assertEquals(-1L, oneDb.defaultMemoryLimitBytes(minor.withConnectionSettings(List.of("SET memory_limit='2GB'"))),
                 "an explicit memory_limit wins");
         assertEquals(-1L, new DuckDbTierCompactor(startup, state, 8, 1, -1).defaultMemoryLimitBytes(minor),

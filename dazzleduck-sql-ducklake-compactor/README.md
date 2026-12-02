@@ -60,7 +60,7 @@ All settings live under the `dazzleduck_sql_compaction` HOCON root in `applicati
 |-----|---------|-------------|
 | `databases` | `[]` | DuckLake catalog names to compact (must be attached via startup script) |
 | `compaction_tiers` | see below | Compaction tiers, keyed by tier name (see below) |
-| `housekeeping_enabled` | `true` | Runs housekeeping (the delete-file rewrite, snapshot expiry, orphaned-file cleanup) in this process. Exactly one compactor per catalog should: the table lease that keeps the rewrite off a table being merged is in-process, and expiry and cleanup are catalog-wide. With the tiers on separate servers, keep it on the minor server and set `false` on the others. Data retention and the file-count gauges are unaffected |
+| `housekeeping_enabled` | `true` | Runs housekeeping (the delete-file rewrite, snapshot expiry, orphaned-file cleanup) in this process. Exactly one compactor per catalog should: the table lease that keeps the rewrite off a table being merged is in-process, and expiry and cleanup are catalog-wide. With the tiers on separate servers, keep it on the minor server and set `false` on the others; a server with it off opens no housekeeping instance and gives its memory and spill share (12%) to its tiers. Even then the lease does not reach across servers, so a delete-file rewrite on the housekeeping server can overlap a merge of the same table on another. DuckLake's conflict check aborts one of the two and it is retried next cycle: expect an occasional `TRANSACTION_CONFLICT` failure in the run log, not data loss. Enable `data_retention` on exactly one server per catalog too, the one that runs housekeeping (it is configured separately and is not turned off by this flag). The file-count gauges are unaffected |
 | `housekeeping_frequency` | `5 minutes` | How often to expire snapshots and delete orphaned files |
 | `housekeeping_connection_settings` | `[]` | Raw SQL run on housekeeping's connection right after opening it — independent of any tier |
 | `snapshot_retention` | `15 minutes` | Expire snapshots older than this during housekeeping |
@@ -208,6 +208,9 @@ tier's recent calls left behind per input file merged. RSS is the whole process'
 at the same time add to each other's figure.
 
 ### Data retention
+
+Enable it on exactly one compactor per catalog, the one with `housekeeping_enabled = true`, when the
+tiers run on separate servers. `housekeeping_enabled = false` does not turn it off.
 
 A separate housekeeping job deletes rows older than each table's retention. Which tables expire, by
 which column and after how long is read from a policy table (or a view) on every cycle, so a change
