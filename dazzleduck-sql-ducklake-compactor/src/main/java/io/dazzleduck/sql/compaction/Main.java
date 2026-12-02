@@ -46,25 +46,36 @@ public class Main {
             }
 
             CompactionConfig config = CompactionConfig.from(withOverrides(rawConfig));
+            config.housekeepingWarnings().forEach(logger::warn);
 
             List<String> tierNames = config.tiers().stream().map(CompactionTier::name).toList();
-            CompactionState state = new CompactionState(telemetry.registry(), config.databases(), tierNames);
+            CompactionState state = new CompactionState(telemetry.registry(), config.databases(), tierNames,
+                    config.housekeepingEnabled());
             // Every DuckDB instance spills to its own directory under one root, created and checked (SpillBudget)
             SpillBudget spill = SpillBudget.create(config.spillDirectory(), config.spillMaxSize());
-            TierCompactor tierCompactor = new DuckDbTierCompactor(startupScript, state, config.databases().size(), spill);
+            DuckDbTierCompactor tierCompactor = new DuckDbTierCompactor(startupScript, state, config.databases().size(), spill);
+            // With housekeeping off, the tiers also get the memory and spill share it would have used
+            tierCompactor.useMemoryShare(MemoryBudget.tiersShare(config));
             // One job per table at a time, across the tier loops, retention and the delete-file rewrite
             TableLeases leases = new TableLeases();
             // Every DuckDB instance gets a slice of the process's memory (MemoryBudget)
             // The DuckDB pool: the process's memory less the JVM's heap and overhead
             long totalMemory = MemoryBudget.duckDbPoolBytes(ResourceSampler.totalMemoryBytes());
             int databases = config.databases().size();
-            DuckLakeHousekeeper housekeeper = new DuckLakeHousekeeper(
-                    startupScript, config.snapshotRetention(),
-                    MemoryBudget.withDefaultLimit(config.housekeepingConnectionSettings(), MemoryBudget.HOUSEKEEPING,
-                            databases, totalMemory),
-                    config.rewriteDeletesEnabled(), config.rewriteDeleteThreshold(), state, leases);
+            // housekeeping_enabled = false: no housekeeping instance, memory limit or spill slot at all.
+            // CompactionService schedules no housekeeping then, so the no-op is never called.
+            Housekeeper housekeeper = database -> { };
+            if (config.housekeepingEnabled()) {
+                DuckLakeHousekeeper duckLakeHousekeeper = new DuckLakeHousekeeper(
+                        startupScript, config.snapshotRetention(),
+                        MemoryBudget.withDefaultLimit(config.housekeepingConnectionSettings(), MemoryBudget.HOUSEKEEPING,
+                                databases, totalMemory),
+                        config.rewriteDeletesEnabled(), config.rewriteDeleteThreshold(), state, leases);
+                duckLakeHousekeeper.useSpill(
+                        new SpillBudget.Slot(spill, "housekeeping", MemoryBudget.HOUSEKEEPING, databases));
+                housekeeper = duckLakeHousekeeper;
+            }
             DataRetentionConfig retention = config.dataRetention();
-            housekeeper.useSpill(new SpillBudget.Slot(spill, "housekeeping", MemoryBudget.HOUSEKEEPING, databases));
             DuckLakeDataRetention dataRetention = retention.enabled()
                     ? new DuckLakeDataRetention(startupScript, config.databases(), retention.policyTable(),
                             MemoryBudget.withDefaultLimit(retention.connectionSettings(), MemoryBudget.RETENTION,

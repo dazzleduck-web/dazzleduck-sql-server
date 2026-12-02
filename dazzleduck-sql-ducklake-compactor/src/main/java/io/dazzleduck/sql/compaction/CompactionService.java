@@ -110,15 +110,22 @@ public class CompactionService implements Closeable {
                 }
             }
         }
-        // Housekeeping, the file-count refresh and data retention share this pool: one thread per job
-        // per database, so a long retention delete or a rewrite waiting on a lease holds up neither.
-        int jobsPerDatabase = dataRetention != null ? 3 : 2;
         this.housekeepingScheduler = Executors.newScheduledThreadPool(
-                Math.max(1, config.databases().size() * jobsPerDatabase), r -> {
+                Math.max(1, config.databases().size()
+                        * schedulerJobsPerDatabase(config.housekeepingEnabled(), dataRetention != null)), r -> {
                     Thread t = new Thread(r, "housekeeping");
                     t.setDaemon(false);
                     return t;
                 });
+    }
+
+    /**
+     * The scheduler's threads per database: one per job it runs, so a long retention delete or a
+     * rewrite waiting on a lease holds up neither. The file-count refresh always runs; housekeeping
+     * only with {@code housekeeping_enabled}, retention only when given.
+     */
+    static int schedulerJobsPerDatabase(boolean housekeeping, boolean retention) {
+        return 1 + (housekeeping ? 1 : 0) + (retention ? 1 : 0);
     }
 
     private TierLoop newLoop(String db, CompactionTier tier) {
@@ -134,8 +141,13 @@ public class CompactionService implements Closeable {
         loops.values().forEach(TierLoop::start);
         long housekeepingSeconds = config.housekeepingFrequency().toSeconds();
         for (String db : config.databases()) {
-            housekeepingScheduler.scheduleWithFixedDelay(
-                    () -> runHousekeeping(db), housekeepingSeconds, housekeepingSeconds, TimeUnit.SECONDS);
+            // One compactor per catalog runs housekeeping: the table lease is in-process, so a
+            // delete-file rewrite here cannot see a merge on another server, and expiry and cleanup
+            // are catalog-wide. Servers running the other tiers turn it off.
+            if (config.housekeepingEnabled()) {
+                housekeepingScheduler.scheduleWithFixedDelay(
+                        () -> runHousekeeping(db), housekeepingSeconds, housekeepingSeconds, TimeUnit.SECONDS);
+            }
             housekeepingScheduler.scheduleWithFixedDelay(
                     () -> refreshFileCounts(db), 0, FILE_COUNT_REFRESH_SECONDS, TimeUnit.SECONDS);
             if (dataRetention != null) {
@@ -150,7 +162,7 @@ public class CompactionService implements Closeable {
         if (overcommit != null) {
             logger.warn(overcommit);
         }
-        logger.info("Compaction service started for {} database(s), {} tier(s) ({}), housekeeping every {}s, "
+        logger.info("Compaction service started for {} database(s), {} tier(s) ({}), housekeeping {}, "
                         + "data retention {}",
                 config.databases().size(), config.tiers().size(),
                 config.tiers().stream()
@@ -160,7 +172,7 @@ public class CompactionService implements Closeable {
                                         t.threadsPerCpu(), t.memoryShare())
                                 : t.name() + " (disabled)")
                         .reduce((a, b) -> a + "; " + b).orElse(""),
-                housekeepingSeconds,
+                config.housekeepingEnabled() ? "every " + housekeepingSeconds + "s" : "off",
                 dataRetention != null
                         ? "every %ds from %s".formatted(config.dataRetention().frequency().toSeconds(),
                                 config.dataRetention().policyTable())

@@ -46,6 +46,8 @@ public class DuckDbTierCompactor implements TierCompactor {
     }
 
     private final ConcurrentHashMap<String, Open> open = new ConcurrentHashMap<>();
+    /** The tiers' share of the DuckDB pool and of the spill budget; see {@link #useMemoryShare}. */
+    private volatile double memoryShare = MEMORY_SHARE;
 
     public DuckDbTierCompactor(String startupScript, CompactionState metrics) {
         this(startupScript, metrics, 1);
@@ -85,12 +87,24 @@ public class DuckDbTierCompactor implements TierCompactor {
         this.totalMemoryBytes = totalMemoryBytes;
     }
 
+    /**
+     * Sets the tiers' share of the DuckDB pool and the spill budget, before any tier opens; by default
+     * {@link #MEMORY_SHARE}. Main passes {@link MemoryBudget#tiersShare}, which adds housekeeping's share
+     * when this process runs no housekeeping.
+     */
+    void useMemoryShare(double share) {
+        if (!(share > 0 && share <= 1)) {
+            throw new IllegalArgumentException("memory share must be in (0, 1]: " + share);
+        }
+        this.memoryShare = share;
+    }
+
     /** The instance's {@code memory_limit} when connection_settings set none, or -1 for DuckDB's default. */
     long defaultMemoryLimitBytes(CompactionTier tier) {
         if (totalMemoryBytes <= 0 || ResourceSampler.memoryLimitBytes(tier.connectionSettings()) >= 0) {
             return -1;
         }
-        return MemoryBudget.limit(MEMORY_SHARE * tier.memoryShare(), databases, totalMemoryBytes);
+        return MemoryBudget.limit(memoryShare * tier.memoryShare(), databases, totalMemoryBytes);
     }
 
     @Override
@@ -118,7 +132,7 @@ public class DuckDbTierCompactor implements TierCompactor {
         }
         settings.addAll(tier.connectionSettings());
         try {
-            settings = spill.apply(database, "tier-" + tier.name(), MEMORY_SHARE * tier.memoryShare(), databases,
+            settings = spill.apply(database, "tier-" + tier.name(), memoryShare * tier.memoryShare(), databases,
                     settings);
         } catch (SQLException e) {
             // Without it the first merge that spills fails, late and on every call

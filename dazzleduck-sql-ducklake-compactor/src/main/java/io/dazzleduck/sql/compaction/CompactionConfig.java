@@ -19,6 +19,7 @@ import java.util.Set;
 public record CompactionConfig(
         List<String> databases,
         List<CompactionTier> tiers,
+        boolean housekeepingEnabled,
         Duration housekeepingFrequency,
         Duration snapshotRetention,
         List<String> housekeepingConnectionSettings,
@@ -57,7 +58,7 @@ public record CompactionConfig(
                             Duration snapshotRetention, List<String> housekeepingConnectionSettings,
                             int healthPort, int runHistorySize, boolean rewriteDeletesEnabled,
                             Double rewriteDeleteThreshold, DataRetentionConfig dataRetention) {
-        this(databases, tiers, housekeepingFrequency, snapshotRetention, housekeepingConnectionSettings,
+        this(databases, tiers, true, housekeepingFrequency, snapshotRetention, housekeepingConnectionSettings,
                 healthPort, runHistorySize, rewriteDeletesEnabled, rewriteDeleteThreshold, dataRetention, null, -1);
     }
     private static final String TIERS_KEY = "compaction_tiers";
@@ -82,6 +83,7 @@ public record CompactionConfig(
         return new CompactionConfig(
                 c.getStringList("databases"),
                 tiers,
+                !c.hasPath("housekeeping_enabled") || c.getBoolean("housekeeping_enabled"),
                 c.getDuration("housekeeping_frequency"),
                 c.getDuration("snapshot_retention"),
                 c.getStringList("housekeeping_connection_settings"),
@@ -373,5 +375,29 @@ public record CompactionConfig(
                                         current.name(), current.minFileSize(), current.maxFileSize()));
             }
         }
+    }
+
+    /**
+     * Startup warnings for {@code housekeeping_enabled = false}, which Main logs. This process then
+     * never expires snapshots or deletes orphaned files: some other compactor of the catalog must,
+     * and nothing here can tell whether one does. Data retention is not turned off by the flag and
+     * should run only on the compactor that runs housekeeping.
+     */
+    List<String> housekeepingWarnings() {
+        if (housekeepingEnabled) {
+            return List.of();
+        }
+        List<String> warnings = new java.util.ArrayList<>();
+        warnings.add("housekeeping_enabled = false: this compactor never expires snapshots, deletes orphaned "
+                + "files or rewrites delete files of " + databases + ". Exactly one other compactor per catalog "
+                + "must run housekeeping, or snapshots and orphaned files grow without limit (nothing here "
+                + "alerts on it). Ignored here: housekeeping_frequency, snapshot_retention, "
+                + "rewrite_deletes_enabled, rewrite_delete_threshold, housekeeping_connection_settings");
+        if (dataRetention != null && dataRetention.enabled()) {
+            warnings.add("data_retention is enabled on a compactor with housekeeping_enabled = false. Run data "
+                    + "retention on exactly one compactor per catalog, the one that runs housekeeping: "
+                    + "retention on several servers runs the same deletes in parallel and they conflict");
+        }
+        return warnings;
     }
 }
