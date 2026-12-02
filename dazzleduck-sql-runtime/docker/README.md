@@ -6,12 +6,12 @@ There are two images involved:
 
 | Image | Purpose | When to rebuild |
 |-------|---------|----------------|
-| `dazzleduck/base-jre:${JAVA_VERSION}-noble-duckdb-${DUCKDB_VERSION}` | Ubuntu noble JRE + stripped DuckDB jar | Java or DuckDB version bump |
+| `dazzleduck/base-jre:${JAVA_VERSION}-noble-duckdb-${DUCKDB_VERSION}-<patch>` | Ubuntu noble JRE + stripped DuckDB jar + pre-installed DuckDB extensions | Java, DuckDB or patched-DuckLake bump; extension list change |
 | `dazzleduck/dazzleduck:latest` | Application image built by Jib | Every release |
 
 ### Why a custom base image?
 
-Two reasons:
+Three reasons:
 
 1. **glibc compatibility** — DuckDB's JDBC native library bundles jemalloc, which makes
    glibc-specific syscalls. Alpine (musl libc) is incompatible and causes a SIGSEGV at startup.
@@ -21,6 +21,11 @@ Two reasons:
    native lib only, and placed in `/app/libs/` inside the base image. Jib then declares DuckDB as
    `provided` in the runtime module and skips bundling it, keeping the app layer small and ensuring
    DuckDB is not duplicated across releases.
+
+3. **Extensions pre-installed** — dazzleduck's patched DuckLake (see
+   `dazzleduck-sql-ducklake-compactor/DUCKLAKE_PATCH.md`) and the core/community extensions the
+   images load are baked in once, here, so every image inherits the same builds and none fetches
+   an extension at boot. See "Pre-installed extensions" below.
 
 **Size comparison:**
 
@@ -39,22 +44,26 @@ Delta read fails with "getSubject is not supported".
 
 ## Step 1 — Build the base image
 
-Only needed when upgrading Java, DuckDB version, or example data/startup scripts.
+Only needed when upgrading Java, DuckDB, the patched DuckLake release, the pre-installed
+extension list, or example data/startup scripts.
 
 > All commands run from the **repo root** (`dazzleduck-sql-server/`) — the build context
 > must include the `example/` folder so Docker can `COPY` it into the image.
 
 ```bash
-# Read version directly from pom.xml
+# Read the versions directly from pom.xml
 DUCKDB_VERSION=$(./mvnw help:evaluate -Dexpression=duckdb.version -q -DforceStdout)
+DUCKLAKE_PATCH_RELEASE=$(./mvnw help:evaluate -Dexpression=ducklake.patch.release -q -DforceStdout)
 JAVA_VERSION=25   # must match the base-jre tag referenced by the module poms (currently 25)
+TAG=${JAVA_VERSION}-noble-duckdb-${DUCKDB_VERSION}-${DUCKLAKE_PATCH_RELEASE#*-}   # e.g. 25-noble-duckdb-1.5.6.0-dazzleduck.5
 
 # Multi-platform — push to Docker Hub (CI/CD)
 docker buildx build \
   --platform linux/amd64,linux/arm64 \
   --build-arg JAVA_VERSION=$JAVA_VERSION \
   --build-arg DUCKDB_VERSION=$DUCKDB_VERSION \
-  -t dazzleduck/base-jre:${JAVA_VERSION}-noble-duckdb-${DUCKDB_VERSION} \
+  --build-arg DUCKLAKE_PATCH_RELEASE=$DUCKLAKE_PATCH_RELEASE \
+  -t dazzleduck/base-jre:$TAG \
   -f dazzleduck-sql-runtime/docker/Dockerfile.base \
   . \
   --push
@@ -64,15 +73,90 @@ docker build \
   --platform linux/amd64 \
   --build-arg JAVA_VERSION=$JAVA_VERSION \
   --build-arg DUCKDB_VERSION=$DUCKDB_VERSION \
-  -t dazzleduck/base-jre:${JAVA_VERSION}-noble-duckdb-${DUCKDB_VERSION} \
+  --build-arg DUCKLAKE_PATCH_RELEASE=$DUCKLAKE_PATCH_RELEASE \
+  -t dazzleduck/base-jre:$TAG \
   -f dazzleduck-sql-runtime/docker/Dockerfile.base \
   .
 ```
 
 > Run from the repo root (`dazzleduck-sql-server/`).
 
-The image bakes in the patched DuckLake extension (see `dazzleduck-sql-ducklake-compactor/DUCKLAKE_PATCH.md`). Its download is skipped by default, so image builds pass `-Dducklake.extension.download.skip=false` and run at least the `generate-resources` phase; without them jib fails on the missing extension directory. The version is read directly
-> from `duckdb.version` in `pom.xml` — no manual sync needed.
+The tag carries the patched DuckLake release after the DuckDB version, so a new patch release is a
+new tag and never changes what an existing tag pulls. `DUCKLAKE_PATCH_RELEASE` must equal the parent
+pom's `ducklake.patch.release`, and the sha256 defaults in `Dockerfile.base` are of that release's
+`linux_amd64` / `linux_arm64` assets — a release bump updates all three.
+
+Until a module's pom moves to a `-dazzleduck.N` tag it still bakes the patched DuckLake itself through
+Jib `extraDirectories`, so its image build passes `-Dducklake.extension.download.skip=false` and runs
+at least the `generate-resources` phase; without them jib fails on the missing extension directory.
+
+### Pre-installed extensions
+
+The build downloads the DuckDB CLI of the same release (sha256-checked, deleted at the end of the
+same `RUN`) and uses it, in this order:
+
+1. `INSTALL` `httpfs`, `postgres_scanner`, `nanoarrow` and `arrow` (the
+   `DUCKDB_CORE_EXTENSIONS` / `DUCKDB_COMMUNITY_EXTENSIONS` build args) into
+   `/opt/duckdb/extensions` with **signature checks on**: nothing unsigned is allowed while DuckDB's
+   repositories are being fetched. `arrow` is a thin shim that loads `nanoarrow`; `nanoarrow` is
+   listed explicitly so it is installed here, signature-checked, not by `LOAD arrow` later.
+   The base carries only what DuckLake and the dazzleduck images need; an extension one consumer
+   needs (analytics-search's `jev` and `cache_httpfs`, say) is installed in that consumer's image.
+2. Download the patched DuckLake (sha256-checked) into the `<library_version>/<platform>` directory
+   the engine itself reports through `pragma_version()` / `pragma_platform()`, so the directory
+   cannot drift from the DuckDB in the image.
+3. `LOAD` every one of them with `autoinstall_known_extensions=false`; unsigned is allowed for this
+   step only. The build fails unless each is loaded and loaded from the baked directory, and if the
+   step writes any extension file (a nested install would bypass the signature check). The
+   versions it loaded are written to `/opt/duckdb/extensions/manifest.csv`, since community
+   extensions are re-released for the same DuckDB version and two builds of one tag could differ.
+
+The CLI runs on the target architecture, so under `--platform linux/amd64,linux/arm64` on one host
+the foreign architecture runs under QEMU emulation. Prefer a buildx builder with one native node
+per architecture, or build each arch on a host of that arch and join them with `docker buildx
+imagetools create`; fall back to emulation when that is not available.
+
+Layout in the image:
+
+| Path | What |
+|---|---|
+| `/opt/duckdb/extensions/<library_version>/linux_<arch>/` | The extensions; owned by root, read-only for every other user |
+| `/opt/duckdb/extensions/manifest.csv` | `extension_name,extension_version` of everything baked, as loaded at build time |
+| `/root/.duckdb/extensions` | Symlink to it, for images that run as root |
+| `~1000/.duckdb/extensions` | Symlink to it, for images that run as uid 1000 (noble's own uid-1000 user; created as `duckdb` if the base has none) |
+
+For images built on it:
+
+- Set `extension_directory=/opt/duckdb/extensions` as a **connection property**. The `~/.duckdb`
+  links cover root and uid 1000 with their default `HOME`, but an image that overrides `HOME` or
+  runs as another uid looks elsewhere, finds nothing, and an `INSTALL ducklake` there fetches the
+  **stock** build with no error to tell it apart. The property is independent of both.
+- Load with plain `LOAD <name>`: no `INSTALL`, no network. An explicit `INSTALL <name>` on a
+  baked extension finds the file and keeps it, but on a missing one it downloads whatever
+  `autoinstall_known_extensions` says (that setting only governs implicit loads), so drop
+  `INSTALL` from startup scripts. The directory is read-only for non-root users: `LOAD` and an
+  `INSTALL` of a baked extension only read it, but installing anything else at runtime fails. Bake
+  extra extensions in your own image's build instead (as root, signature checks on). Read-only is
+  deliberate: with `allow_unsigned_extensions=true`, `LOAD` runs whatever file is there, so a
+  directory the runtime user could write would let a file-write bug swap a baked extension for
+  native code.
+- The read-only directory does not limit what a SQL session can do: with
+  `allow_unsigned_extensions=true`, a session that can run `LOAD` can load any readable file by
+  absolute path. The flight server's access modes already cover this (see `duckdb.properties` in
+  `dazzleduck-sql-runtime`): `COMPLETE` clients are trusted with full SQL, while `READ_ONLY` and
+  `RESTRICTED` permit only `SELECT`, which cannot `LOAD`. A process that runs untrusted SQL outside
+  those modes can end the startup script with `SET enable_external_access=false`, which makes any
+  later `LOAD` of a new extension fail while already-loaded ones keep working. Test it first, since
+  it also blocks file and network access. `SET lock_configuration=true` alone does **not** block a
+  `LOAD` by path.
+- `allow_unsigned_extensions=true` as a **connection property** (the patched DuckLake is not signed
+  with DuckDB Labs' key); `autoinstall_known_extensions=false` so an extension used without a
+  `LOAD` fails instead of being fetched.
+- An image that bakes its own `extraDirectories` entry under `/root/.duckdb/extensions/...` (the
+  pre-base-jre Jib mechanism in this repo) replaces the link with a real directory and hides the
+  other baked extensions; retire it when moving to this base.
+- `docker inspect` shows what a tag carries: labels `io.dazzleduck.duckdb.version` and
+  `io.dazzleduck.ducklake.patch.release`.
 
 ---
 
@@ -109,7 +193,9 @@ The image bakes in the patched DuckLake extension (see `dazzleduck-sql-ducklake-
 
 | Change | Rebuild base? | Rebuild app? |
 |--------|-------------|-------------|
-| DuckDB version bump | Yes — update `duckdb.version` in parent `pom.xml` | Yes |
+| DuckDB version bump | Yes — update `duckdb.version` in parent `pom.xml`, the `DUCKDB_CLI_SHA256_*` defaults in `Dockerfile.base` (of the new release's `duckdb_cli-linux-<arch>.zip`) and the patched DuckLake, see `DUCKLAKE_PATCH.md` | Yes |
+| Patched DuckLake release bump | Yes — update `ducklake.patch.release` in parent `pom.xml` and the sha256 defaults in `Dockerfile.base`; new tag | Yes |
+| Pre-installed extension list changed | Yes — edit the `DUCKDB_CORE_EXTENSIONS` / `DUCKDB_COMMUNITY_EXTENSIONS` defaults in `Dockerfile.base` (the script passes no build arg for them), as a new tag (`TAG_REVISION=r1 scripts/build-base-image.sh` appends `-r1`), never over an existing one | Yes |
 | Java version bump | Yes — update `JAVA_VERSION` arg | Yes |
 | `example/data` or `example/startup` changed | Yes | Yes |
 | Application code changed | No | Yes |
@@ -139,12 +225,15 @@ To rebuild the base for ARM64 only:
 
 ```bash
 DUCKDB_VERSION=$(./mvnw help:evaluate -Dexpression=duckdb.version -q -DforceStdout)
+DUCKLAKE_PATCH_RELEASE=$(./mvnw help:evaluate -Dexpression=ducklake.patch.release -q -DforceStdout)
 JAVA_VERSION=25
+TAG=${JAVA_VERSION}-noble-duckdb-${DUCKDB_VERSION}-${DUCKLAKE_PATCH_RELEASE#*-}
 docker build \
   --platform linux/arm64 \
   --build-arg JAVA_VERSION=$JAVA_VERSION \
   --build-arg DUCKDB_VERSION=$DUCKDB_VERSION \
-  -t dazzleduck/base-jre:${JAVA_VERSION}-noble-duckdb-${DUCKDB_VERSION}-arm64 \
+  --build-arg DUCKLAKE_PATCH_RELEASE=$DUCKLAKE_PATCH_RELEASE \
+  -t dazzleduck/base-jre:${TAG}-arm64 \
   -f dazzleduck-sql-runtime/docker/Dockerfile.base \
   .
 ```

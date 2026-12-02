@@ -1,26 +1,120 @@
+# syntax=docker/dockerfile:1
+# dazzleduck/base-jre: Ubuntu noble JRE + the DuckDB JDBC jar stripped to one platform + every
+# DuckDB extension the images load, pre-installed so no image fetches one at boot.
+#
+# Build from the REPO ROOT (the context must hold example/); see README.md.
 ARG JAVA_VERSION=25
 FROM eclipse-temurin:${JAVA_VERSION}-jre-noble
 
 ARG DUCKDB_VERSION=1.5.6.0
 ARG TARGETARCH
+# dazzleduck's patched DuckLake (dazzleduck-sql-ducklake-compactor/DUCKLAKE_PATCH.md). Keep the
+# release in sync with the parent pom's ducklake.patch.release; the checksums are of that
+# release's linux assets, so a bump changes all three.
+ARG DUCKLAKE_PATCH_RELEASE=v1.5.6-dazzleduck.5
+ARG DUCKLAKE_SHA256_AMD64=074e8c476cf263c03163765edc87a17c85cd6a61088157082347bc2c14765cce
+ARG DUCKLAKE_SHA256_ARM64=450d6bef2437e48dcf1ec7fc564fb966490d7b5fd88efde9652f3b78ad932b7d
+# The DuckDB CLI of the same release, used only during the build to install and check the
+# extensions (duckdb_cli-linux-<arch>.zip from duckdb/duckdb's v<version> release).
+ARG DUCKDB_CLI_SHA256_AMD64=6e89deac1ebbc36eed0291caf8b567b030c7b86ac35998f71854e22b3c5d5e2f
+ARG DUCKDB_CLI_SHA256_ARM64=c544e92c9b7c31fc53c2139802cabd8e2d1b2b3e3f933117f31611239c1402db
+# Installed by DuckDB from its own repositories, signatures checked. Only what DuckLake and the
+# dazzleduck images need: httpfs: s3:// data paths; postgres_scanner: the Postgres DuckLake catalog
+# (autoloaded by ATTACH 'ducklake:postgres:...'); arrow: Arrow result streaming, a thin shim over
+# nanoarrow, which is listed explicitly so it is installed here, signature-checked, rather than
+# fetched by LOAD arrow later. Extensions a single consumer needs (e.g. analytics-search's jev and
+# cache_httpfs) belong in that consumer's image. Versions baked: /opt/duckdb/extensions/manifest.csv.
+ARG DUCKDB_CORE_EXTENSIONS="httpfs postgres_scanner"
+ARG DUCKDB_COMMUNITY_EXTENSIONS="nanoarrow arrow"
+LABEL io.dazzleduck.duckdb.version="${DUCKDB_VERSION}" \
+      io.dazzleduck.ducklake.patch.release="${DUCKLAKE_PATCH_RELEASE}"
 
-RUN apt-get update && apt-get install -y --no-install-recommends curl zip && \
-    curl -fsSL -o /tmp/duckdb_jdbc.jar \
-      "https://repo1.maven.org/maven2/org/duckdb/duckdb_jdbc/${DUCKDB_VERSION}/duckdb_jdbc-${DUCKDB_VERSION}.jar" && \
-    if [ "$TARGETARCH" = "arm64" ]; then \
-      zip -d /tmp/duckdb_jdbc.jar \
-        libduckdb_java.so_linux_amd64 \
-        libduckdb_java.so_osx_universal \
-        libduckdb_java.so_windows_amd64; \
-    else \
-      zip -d /tmp/duckdb_jdbc.jar \
-        libduckdb_java.so_linux_arm64 \
-        libduckdb_java.so_osx_universal \
-        libduckdb_java.so_windows_amd64; \
-    fi && \
-    mkdir -p /app/libs && \
-    mv /tmp/duckdb_jdbc.jar /app/libs/duckdb_jdbc-${DUCKDB_VERSION}.jar && \
-    apt-get remove -y zip && apt-get autoremove -y && rm -rf /var/lib/apt/lists/*
+RUN <<'SH'
+set -eu
+apt-get update && apt-get install -y --no-install-recommends curl zip unzip
+V="v${DUCKDB_VERSION%.*}"   # 1.5.6.0 -> v1.5.6, the duckdb/duckdb release tag
+case "$TARGETARCH" in
+  amd64) lake_sha="$DUCKLAKE_SHA256_AMD64"; cli_sha="$DUCKDB_CLI_SHA256_AMD64" ;;
+  arm64) lake_sha="$DUCKLAKE_SHA256_ARM64"; cli_sha="$DUCKDB_CLI_SHA256_ARM64" ;;
+  *) echo "unsupported TARGETARCH: $TARGETARCH" >&2; exit 1 ;;
+esac
+
+# 1. The DuckDB JDBC jar, stripped to this platform's native library.
+curl -fsSL -o /tmp/duckdb_jdbc.jar \
+  "https://repo1.maven.org/maven2/org/duckdb/duckdb_jdbc/${DUCKDB_VERSION}/duckdb_jdbc-${DUCKDB_VERSION}.jar"
+if [ "$TARGETARCH" = "arm64" ]; then
+  zip -d /tmp/duckdb_jdbc.jar libduckdb_java.so_linux_amd64 libduckdb_java.so_osx_universal libduckdb_java.so_windows_amd64
+else
+  zip -d /tmp/duckdb_jdbc.jar libduckdb_java.so_linux_arm64 libduckdb_java.so_osx_universal libduckdb_java.so_windows_amd64
+fi
+mkdir -p /app/libs && mv /tmp/duckdb_jdbc.jar "/app/libs/duckdb_jdbc-${DUCKDB_VERSION}.jar"
+
+# 2. Build-only DuckDB CLI, same release as the jar, checksum-verified.
+curl -fsSL -o /tmp/cli.zip "https://github.com/duckdb/duckdb/releases/download/${V}/duckdb_cli-linux-${TARGETARCH}.zip"
+echo "${cli_sha}  /tmp/cli.zip" | sha256sum -c -
+unzip -q /tmp/cli.zip -d /tmp
+
+EXT=/opt/duckdb/extensions
+mkdir -p "$EXT"
+
+# 3. The signed extensions, installed by DuckDB with signature checks ON (no -unsigned here).
+{
+  echo "SET extension_directory='$EXT';"
+  for e in $DUCKDB_CORE_EXTENSIONS;      do echo "INSTALL $e;"; done
+  for e in $DUCKDB_COMMUNITY_EXTENSIONS; do echo "INSTALL $e FROM community;"; done
+} | /tmp/duckdb -bail
+
+# 4. The patched DuckLake, into the directory this engine itself reports.
+dir="$(/tmp/duckdb -bail -noheader -list -c "SELECT '$EXT/' || library_version || '/' || platform FROM pragma_version(), pragma_platform()")"
+mkdir -p "$dir"
+curl -fsSL -o "$dir/ducklake.duckdb_extension" \
+  "https://github.com/dazzleduck-web/ducklake/releases/download/${DUCKLAKE_PATCH_RELEASE}/ducklake-linux_${TARGETARCH}.duckdb_extension"
+echo "${lake_sha}  $dir/ducklake.duckdb_extension" | sha256sum -c -
+
+# 5. Everything must LOAD from $EXT with no fetch; unsigned is allowed only for this check (the
+#    patched DuckLake is not signed with DuckDB Labs' key). error() fails the build, and so does
+#    any extension file this step writes: under -unsigned a nested install (an extension pulling
+#    in a dependency) would bake a file whose signature was never checked.
+touch /tmp/before-load-check
+{
+  echo "SET extension_directory='$EXT';"
+  echo "SET autoinstall_known_extensions=false; SET autoload_known_extensions=false;"
+  for e in ducklake $DUCKDB_CORE_EXTENSIONS $DUCKDB_COMMUNITY_EXTENSIONS; do echo "LOAD $e;"; done
+  echo "SELECT extension_name, extension_version, install_path FROM duckdb_extensions()"
+  echo "  WHERE loaded AND install_mode <> 'STATICALLY_LINKED' ORDER BY 1;"
+  echo "COPY (SELECT extension_name, extension_version FROM duckdb_extensions()"
+  echo "  WHERE loaded AND install_mode <> 'STATICALLY_LINKED' ORDER BY 1) TO '$EXT/manifest.csv' (HEADER);"
+  echo "SELECT error('not loaded: ' || string_agg(n, ', '))"
+  echo "  FROM unnest(['$(echo ducklake $DUCKDB_CORE_EXTENSIONS $DUCKDB_COMMUNITY_EXTENSIONS | sed "s/ /','/g")']) AS t(n)"
+  echo "  WHERE n NOT IN (SELECT extension_name FROM duckdb_extensions() WHERE loaded) HAVING count(*) > 0;"
+  echo "SELECT error('loaded from outside $EXT: ' || string_agg(extension_name, ', ')) FROM duckdb_extensions()"
+  echo "  WHERE loaded AND install_mode <> 'STATICALLY_LINKED' AND replace(install_path, '\\', '/') NOT LIKE '$EXT/%' HAVING count(*) > 0;"
+} | /tmp/duckdb -unsigned -bail
+new="$(find "$EXT" -name '*.duckdb_extension' -newer /tmp/before-load-check)"
+[ -z "$new" ] || { echo "installed during the unsigned load check (add to the INSTALL lists): $new" >&2; exit 1; }
+cat "$EXT/manifest.csv"
+
+# 6. Owned by root and read-only for everyone else. Consumers run with allow_unsigned_extensions=true,
+#    so LOAD does not check signatures: if the runtime user could write here, a file-write bug alone
+#    could swap a baked extension for native code that the next LOAD runs. (This does not stop a
+#    session that can run LOAD: with unsigned allowed, it can LOAD any file by path. See README.)
+#    Nothing needs to write here at runtime (everything is baked; LOAD and INSTALL of a baked
+#    extension only read). An image that needs another extension installs it in its own build. DuckDB resolves $HOME/.duckdb/extensions, so root and
+#    uid 1000 (whatever the base names it; created if none) get a link. Consumers should not depend
+#    on it: set extension_directory=/opt/duckdb/extensions as a connection property.
+chown -R root:root "$EXT" && chmod -R u=rwX,go=rX "$EXT"
+mkdir -p /root/.duckdb && ln -sT "$EXT" /root/.duckdb/extensions
+home="$(getent passwd 1000 | cut -d: -f6 || true)"
+if [ -z "$home" ]; then
+  useradd --uid 1000 --gid 0 --home-dir /home/duckdb --no-create-home --shell /usr/sbin/nologin duckdb
+  home=/home/duckdb
+fi
+mkdir -p "$home/.duckdb" && ln -sT "$EXT" "$home/.duckdb/extensions" && chown 1000 "$home/.duckdb"
+
+# 7. Build-only tools go; curl stays for the images' healthchecks.
+rm -rf /tmp/cli.zip /tmp/duckdb /tmp/before-load-check
+apt-get remove -y zip unzip && apt-get autoremove -y && rm -rf /var/lib/apt/lists/*
+SH
 
 COPY example/data /data
 COPY example/startup /startup
