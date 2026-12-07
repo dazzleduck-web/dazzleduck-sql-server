@@ -47,6 +47,15 @@ Delta read fails with "getSubject is not supported".
 Only needed when upgrading Java, DuckDB, the patched DuckLake release, the pre-installed
 extension list, or example data/startup scripts.
 
+**From GitHub (recommended):** open **Actions**, choose **Base image CI**, click **Run workflow**,
+pick the branch whose `pom.xml` names the release, and tick **publish**. Each architecture is built
+on a runner of its own arch, checked, and pushed by digest; a last job joins them into the
+multi-arch tag below. The run fails, before building, if that tag already exists. It uses the
+`DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN` secrets, which need write access to `dazzleduck/base-jre`.
+
+**From a machine:** `scripts/build-base-image.sh` (or `--load` for a local, single-arch build), or
+the commands below.
+
 > All commands run from the **repo root** (`dazzleduck-sql-server/`) — the build context
 > must include the `example/` folder so Docker can `COPY` it into the image.
 

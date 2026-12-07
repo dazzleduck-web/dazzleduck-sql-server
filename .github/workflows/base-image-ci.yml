@@ -1,8 +1,16 @@
 name: Base image CI
 
 # Builds dazzleduck/base-jre (dazzleduck-sql-runtime/docker/Dockerfile.base) for both architectures,
-# each on a runner of its own arch (no QEMU), and checks the result. It never pushes: publishing stays
-# with scripts/build-base-image.sh (see the runtime's docker/README.md, Step 1).
+# each on a runner of its own arch (no QEMU), and checks the result.
+#
+# Publishing: run it by hand (Actions > Base image CI > Run workflow) on the branch whose pom names
+# the release, with "publish" ticked. Each arch is pushed by digest only after its checks pass, then
+# one job joins the two into the multi-arch tag scripts/build-base-image.sh would push:
+#   dazzleduck/base-jre:<java>-noble-duckdb-<duckdb>-<ducklake patch>
+# A tag is never overwritten: if it already exists the run fails before building (a patch bump is a
+# new tag; a rebuild that changes nothing in the pom uses scripts/build-base-image.sh with
+# TAG_REVISION). Pull requests and pushes to main never publish. Needs DOCKERHUB_USERNAME and
+# DOCKERHUB_TOKEN with write access to dazzleduck/base-jre.
 #
 # The Dockerfile's own load check already fails the build unless every extension loads from
 # /opt/duckdb/extensions and nothing is installed unsigned. This job adds what that check cannot
@@ -22,6 +30,11 @@ on:
     branches: [main]
     paths: *paths
   workflow_dispatch:
+    inputs:
+      publish:
+        description: "Push the multi-arch image to Docker Hub after the checks pass (fails if the tag exists)"
+        type: boolean
+        default: false
 
 concurrency:
   group: base-image-ci-${{ github.ref }}
@@ -29,6 +42,10 @@ concurrency:
 
 permissions:
   contents: read
+
+env:
+  REPO: dazzleduck/base-jre
+  PUBLISH: ${{ github.event_name == 'workflow_dispatch' && inputs.publish }}
 
 jobs:
   build:
@@ -54,11 +71,32 @@ jobs:
       - name: Read versions from pom.xml
         run: |
           prop() { sed -n "s:.*<$1>\(.*\)</$1>.*:\1:p" pom.xml | head -1; }
+          java="$(prop java.runtime.version)" duckdb="$(prop duckdb.version)" patch="$(prop ducklake.patch.release)"
           {
-            echo "JAVA_VERSION=$(prop java.runtime.version)"
-            echo "DUCKDB_VERSION=$(prop duckdb.version)"
-            echo "DUCKLAKE_PATCH_RELEASE=$(prop ducklake.patch.release)"
+            echo "JAVA_VERSION=$java"
+            echo "DUCKDB_VERSION=$duckdb"
+            echo "DUCKLAKE_PATCH_RELEASE=$patch"
+            # as scripts/build-base-image.sh: v1.5.6-dazzleduck.6 -> dazzleduck.6
+            echo "TAG=$REPO:${java}-noble-duckdb-${duckdb}-${patch#*-}"
           } | tee -a "$GITHUB_ENV"
+
+      - name: Log in to Docker Hub
+        if: env.PUBLISH == 'true'
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Refuse an existing tag
+        if: env.PUBLISH == 'true'
+        run: |
+          if docker buildx imagetools inspect "$TAG" >/dev/null 2>&1; then
+            echo "::error::$TAG already exists; a published tag is never rebuilt" >&2
+            exit 1
+          fi
+
+      # docker-container driver: the same builder can --load for the checks and push by digest after.
+      - uses: docker/setup-buildx-action@v3
 
       - name: Build
         run: |
@@ -104,3 +142,71 @@ jobs:
             if touch "$d/probe" 2>/dev/null; then echo "uid 1000 can write $d" >&2; exit 1; fi
           '
           docker image inspect "$IMAGE" --format 'labels: {{json .Config.Labels}}  size: {{.Size}}'
+
+      # The same build again, from the builder's cache, so what is pushed is what was checked.
+      - name: Push by digest
+        if: env.PUBLISH == 'true'
+        run: |
+          docker buildx build --progress=plain \
+            --platform "linux/${{ matrix.arch }}" \
+            --build-arg "JAVA_VERSION=$JAVA_VERSION" \
+            --build-arg "DUCKDB_VERSION=$DUCKDB_VERSION" \
+            --build-arg "DUCKLAKE_PATCH_RELEASE=$DUCKLAKE_PATCH_RELEASE" \
+            --output "type=image,name=$REPO,push-by-digest=true,name-canonical=true,push=true" \
+            --metadata-file /tmp/metadata.json \
+            --file dazzleduck-sql-runtime/docker/Dockerfile.base .
+          digest="$(jq -r '."containerimage.digest"' /tmp/metadata.json)"
+          [[ "$digest" == sha256:* ]] || { echo "no digest in build metadata" >&2; exit 1; }
+          echo "pushed $REPO@$digest (linux/${{ matrix.arch }})"
+          mkdir -p /tmp/digests && touch "/tmp/digests/${digest#sha256:}"
+
+      - name: Upload digest
+        if: env.PUBLISH == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: digest-${{ matrix.arch }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Publish multi-arch tag
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && inputs.publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tag name
+        run: |
+          prop() { sed -n "s:.*<$1>\(.*\)</$1>.*:\1:p" pom.xml | head -1; }
+          patch="$(prop ducklake.patch.release)"
+          echo "TAG=$REPO:$(prop java.runtime.version)-noble-duckdb-$(prop duckdb.version)-${patch#*-}" | tee -a "$GITHUB_ENV"
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: digest-*
+          path: /tmp/digests
+          merge-multiple: true
+
+      - uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Create the multi-arch tag
+        run: |
+          # checked again: another run may have published it while this one built
+          if docker buildx imagetools inspect "$TAG" >/dev/null 2>&1; then
+            echo "::error::$TAG already exists; a published tag is never rebuilt" >&2
+            exit 1
+          fi
+          refs=()
+          for f in /tmp/digests/*; do refs+=("$REPO@sha256:$(basename "$f")"); done
+          [ "${#refs[@]}" -eq 2 ] || { echo "expected 2 digests, got ${#refs[@]}" >&2; exit 1; }
+          docker buildx imagetools create --tag "$TAG" "${refs[@]}"
+          docker buildx imagetools inspect "$TAG"
+          echo "### Published \`$TAG\`" >> "$GITHUB_STEP_SUMMARY"
