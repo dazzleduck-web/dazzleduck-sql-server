@@ -64,7 +64,7 @@ the commands below.
 DUCKDB_VERSION=$(./mvnw help:evaluate -Dexpression=duckdb.version -q -DforceStdout)
 DUCKLAKE_PATCH_RELEASE=$(./mvnw help:evaluate -Dexpression=ducklake.patch.release -q -DforceStdout)
 JAVA_VERSION=25   # must match the base-jre tag referenced by the module poms (currently 25)
-TAG=${JAVA_VERSION}-noble-duckdb-${DUCKDB_VERSION}-${DUCKLAKE_PATCH_RELEASE#*-}   # e.g. 25-noble-duckdb-1.5.6.0-dazzleduck.5
+TAG=${JAVA_VERSION}-noble-duckdb-${DUCKDB_VERSION}-${DUCKLAKE_PATCH_RELEASE#*-}   # e.g. 25-noble-duckdb-1.5.6.0-dazzleduck.6
 
 # Multi-platform — push to Docker Hub (CI/CD)
 docker buildx build \

@@ -63,11 +63,11 @@
              dazzleduck-sql-ducklake-compactor/DUCKLAKE_PATCH.md for how these properties relate and
              how to update them. ducklake.patch.built.for.duckdb.version MUST equal duckdb.version,
              enforced by DuckLakePatchVersionTest. -->
-        <ducklake.patch.release>v1.5.6-dazzleduck.5</ducklake.patch.release>
+        <ducklake.patch.release>v1.5.6-dazzleduck.6</ducklake.patch.release>
         <!-- ducklake.patch.release without its "v<duckdb>-" prefix. It names the base-jre tag that
              carries that build (scripts/build-base-image.sh), so a patch bump is a new base tag.
              DuckLakePatchVersionTest checks the two agree. -->
-        <ducklake.patch.name>dazzleduck.5</ducklake.patch.name>
+        <ducklake.patch.name>dazzleduck.6</ducklake.patch.name>
         <ducklake.patch.built.for.duckdb.version>1.5.6.0</ducklake.patch.built.for.duckdb.version>
         <!-- The DuckDB library-version string (not duckdb.version) DuckDB uses to name its
              extension cache directory, e.g. ~/.duckdb/extensions/v1.5.6/linux_amd64/. Verified via
