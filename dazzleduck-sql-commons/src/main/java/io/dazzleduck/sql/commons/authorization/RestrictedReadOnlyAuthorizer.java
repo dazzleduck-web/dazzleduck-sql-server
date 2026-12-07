@@ -24,11 +24,11 @@ import java.util.Map;
  * </ul>
  * At least one claim must be present; otherwise the query is rejected.
  */
-public class RestrictedReadOnlyAuthorizer implements SqlAuthorizer {
+public class RestrictedReadOnlyAuthorizer extends AbstractSqlAuthorizer {
 
     public static final SqlAuthorizer INSTANCE = new RestrictedReadOnlyAuthorizer();
 
-    RestrictedReadOnlyAuthorizer() {}
+    private RestrictedReadOnlyAuthorizer() {}
 
     @Override
     public JsonNode authorize(String user, String database, String schema, JsonNode query,

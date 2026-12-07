@@ -15,7 +15,7 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 
 public class SqlAuthorizerLimitTest {
 
-    private static final SqlAuthorizer PASSTHROUGH = new SqlAuthorizer() {
+    private static final SqlAuthorizer PASSTHROUGH = new AbstractSqlAuthorizer() {
         @Override
         public JsonNode authorize(String user, String database, String schema,
                                   JsonNode query, Map<String, String> verifiedClaims) {

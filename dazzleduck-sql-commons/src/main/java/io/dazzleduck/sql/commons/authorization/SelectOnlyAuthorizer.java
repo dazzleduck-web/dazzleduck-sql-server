@@ -10,14 +10,14 @@ import java.util.Map;
  * Authorizer that only allows read-only SQL statements (SELECT, UNION, EXPLAIN, and EXPLAIN ANALYZE).
  * Blocks all other SQL operations including INSERT, UPDATE, DELETE, CREATE, DROP, etc.
  */
-public class SelectOnlyAuthorizer implements SqlAuthorizer {
+public class SelectOnlyAuthorizer extends AbstractSqlAuthorizer {
 
     public static final String UNSUPPORTED_QUERY_TYPE_MESSAGE =
             "This query type is not supported. Only SELECT, EXPLAIN, and EXPLAIN ANALYZE queries are allowed.";
 
     public static final SqlAuthorizer INSTANCE = new SelectOnlyAuthorizer();
 
-    SelectOnlyAuthorizer() {
+    private SelectOnlyAuthorizer() {
     }
 
     @Override

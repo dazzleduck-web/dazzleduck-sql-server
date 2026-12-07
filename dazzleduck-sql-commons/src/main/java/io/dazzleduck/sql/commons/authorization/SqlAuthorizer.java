@@ -22,19 +22,18 @@ public interface SqlAuthorizer {
 
     ObjectMapper TABLE_ACCESS_MAPPER = new ObjectMapper();
 
-    // Each constant is its own instance, never an implementation's INSTANCE field. This interface has
-    // default methods, so initializing an implementation initializes the interface first; a constant
-    // that read the implementation's INSTANCE then saw null, and kept it for the rest of the JVM,
-    // whenever an implementation was touched before this interface. The authorizers hold no state,
-    // so a second instance changes nothing. Constructing one here while its class is mid-initialization
-    // on the same thread is safe: no constructor reads static state.
-    SqlAuthorizer NOOP_AUTHORIZER = new NOOPAuthorizer();
+    // This interface must declare no default methods (SqlAuthorizerInitOrderTest checks). A default
+    // method makes initializing an implementation initialize this interface first, and these
+    // constants initialize the implementations: one thread then read a null INSTANCE, and two threads
+    // starting from opposite ends waited on each other forever. Shared behaviour goes in
+    // AbstractSqlAuthorizer instead.
+    SqlAuthorizer NOOP_AUTHORIZER = NOOPAuthorizer.INSTANCE;
 
-    SqlAuthorizer RESTRICTED_DATASOURCE_AUTHORIZER = new RestrictedDatasourceOnlyAuthorizer();
+    SqlAuthorizer RESTRICTED_DATASOURCE_AUTHORIZER = RestrictedDatasourceOnlyAuthorizer.INSTANCE;
 
-    SqlAuthorizer SELECT_ONLY_AUTHORIZER = new SelectOnlyAuthorizer();
+    SqlAuthorizer SELECT_ONLY_AUTHORIZER = SelectOnlyAuthorizer.INSTANCE;
 
-    SqlAuthorizer RESTRICT_READ_ONLY_AUTHORIZER = new RestrictedReadOnlyAuthorizer();
+    SqlAuthorizer RESTRICT_READ_ONLY_AUTHORIZER = RestrictedReadOnlyAuthorizer.INSTANCE;
 
     static JsonNode addFilterViaCtes(JsonNode query, JsonNode filter) {
         return Transformations.injectFilterCtes(query, filter);
@@ -452,13 +451,13 @@ public interface SqlAuthorizer {
                        Map<String, String> verifiedClaims
     ) throws UnauthorizedException;
 
-    default JsonNode authorize(String user, String database, String schema, JsonNode query,
-                       Map<String, String> verifiedClaims, long limit, long offset) throws UnauthorizedException {
-        var authorized = authorize(user, database, schema, query, verifiedClaims);
-        // Offset first: skipping rows of the query's own bounded result reduces what remains,
-        // and the cap is then a ceiling on whatever is left.
-        return Transformations.capLimit(Transformations.applyOffset(authorized, offset), limit);
-    }
+    /**
+     * {@link #authorize(String, String, String, JsonNode, Map)}, then the offset and a cap on the
+     * limit. {@link AbstractSqlAuthorizer} implements it; it is not a default method (see the note
+     * on the constants above).
+     */
+    JsonNode authorize(String user, String database, String schema, JsonNode query,
+                       Map<String, String> verifiedClaims, long limit, long offset) throws UnauthorizedException;
 
     boolean hasWriteAccess(String user, String ingestionQueue, Map<String, String> verifiedClaims);
 
