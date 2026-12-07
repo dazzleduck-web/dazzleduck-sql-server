@@ -17,7 +17,7 @@ JAVA_VERSION="$(prop java.runtime.version)"
 DUCKDB_VERSION="$(prop duckdb.version)"
 DUCKLAKE_PATCH_RELEASE="$(prop ducklake.patch.release)"
 [[ -n "$JAVA_VERSION" && -n "$DUCKDB_VERSION" && -n "$DUCKLAKE_PATCH_RELEASE" ]] || { echo "could not read versions from pom.xml" >&2; exit 1; }
-# v1.5.6-dazzleduck.5 -> dazzleduck.5 (the DuckDB part is already in the tag). TAG_REVISION=r1
+# v1.5.6-dazzleduck.6 -> dazzleduck.6 (the DuckDB part is already in the tag). TAG_REVISION=r1
 # appends -r1 for a rebuild that changes nothing in the pom (the extension list, say).
 TAG="dazzleduck/base-jre:${JAVA_VERSION}-noble-duckdb-${DUCKDB_VERSION}-${DUCKLAKE_PATCH_RELEASE#*-}${TAG_REVISION:+-$TAG_REVISION}"
 

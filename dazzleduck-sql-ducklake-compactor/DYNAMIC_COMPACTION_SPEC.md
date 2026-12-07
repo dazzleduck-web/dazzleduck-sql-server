@@ -2,7 +2,7 @@
 
 Minor compaction must never get stuck: every unit of work should be small, bounded in memory and time, and limited to one table if it fails. In one observed failure it went 22 hours without a single successful run while the small-file backlog grew to about 98k files.
 
-**Status.** Phase 1 is implemented: the per-table scheduler (PR #542), its resource budget, spill directory and catalog queries run inside PostgreSQL (PR #544), and the patched DuckLake it runs on (`v1.5.6-dazzleduck.5`, see "What the compactor needs from DuckLake"). This document describes it as built. Phases 2 and 3 are not implemented.
+**Status.** Phase 1 is implemented: the per-table scheduler (PR #542), its resource budget, spill directory and catalog queries run inside PostgreSQL (PR #544), and the patched DuckLake it runs on (`v1.5.6-dazzleduck.6`, see "What the compactor needs from DuckLake"). This document describes it as built. Phases 2 and 3 are not implemented.
 
 ## Problem and goals
 

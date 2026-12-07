@@ -11,9 +11,9 @@ ARG TARGETARCH
 # dazzleduck's patched DuckLake (dazzleduck-sql-ducklake-compactor/DUCKLAKE_PATCH.md). Keep the
 # release in sync with the parent pom's ducklake.patch.release; the checksums are of that
 # release's linux assets, so a bump changes all three.
-ARG DUCKLAKE_PATCH_RELEASE=v1.5.6-dazzleduck.5
-ARG DUCKLAKE_SHA256_AMD64=074e8c476cf263c03163765edc87a17c85cd6a61088157082347bc2c14765cce
-ARG DUCKLAKE_SHA256_ARM64=450d6bef2437e48dcf1ec7fc564fb966490d7b5fd88efde9652f3b78ad932b7d
+ARG DUCKLAKE_PATCH_RELEASE=v1.5.6-dazzleduck.6
+ARG DUCKLAKE_SHA256_AMD64=3d3d64c9f93b92caaf9e72111f706ba6d2ff443319c9df5e1311480354102bdb
+ARG DUCKLAKE_SHA256_ARM64=d6dbf16a01e42dd1be9580455ecf9ac02ee882e66df50f90fb633c44a0329250
 # The DuckDB CLI of the same release, used only during the build to install and check the
 # extensions (duckdb_cli-linux-<arch>.zip from duckdb/duckdb's v<version> release).
 ARG DUCKDB_CLI_SHA256_AMD64=6e89deac1ebbc36eed0291caf8b567b030c7b86ac35998f71854e22b3c5d5e2f
