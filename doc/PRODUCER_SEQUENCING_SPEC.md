@@ -32,7 +32,7 @@ transaction.
 |---|---|
 | A guard table in DuckLake, updated in the same transaction | Every update is a delete and an insert. Concurrent commits that update the same DuckLake table conflict, so ingestion retries constantly. |
 | A `ducklake_set_commit_condition` function in the DuckLake extension | Works, and would check the condition inside the commit loop, but needs a fork of the extension (about 500 lines including tests). The fork already carries patches, and the commit loop it touches changes in most upstream releases. Worth proposing upstream; not worth carrying. |
-| Single writer per queue, no lock | A writer that lost its lease but is still running can commit a duplicate during a handover. Preventing that needs a fencing token, which is a compare-and-set again. |
+| Single writer per queue, no lock | A writer that lost its lease but is still running can commit a duplicate during a handover. Preventing that needs a fencing token, which is a compare-and-set again. The advisory lock below has the same weakness, and *The lock is not a fence* explains how recovery covers it. |
 | Removing duplicates when reading or compacting | Hides duplicates instead of preventing them, and every query or compaction pays for it. |
 | Updating the sequence table before the DuckLake commit | If the commit then fails, the batch is recorded as done but was never registered. The client's resend is rejected and the data is lost. |
 
@@ -51,17 +51,26 @@ transaction.
 
 ### Responses
 
-The server answers every batch with one of three outcomes, and the client acts on each:
+On a queue with `producer_sequencing = true`, the server answers every batch with one of three
+outcomes, and the client acts on each:
 
 | Outcome | HTTP | Flight | Meaning | Client action |
 |---|---|---|---|---|
 | Committed | 200 | OK | The batch is registered | Send the next batch |
-| `OutOfSequenceBatch` | 409 | `ALREADY_EXISTS` | The id is not greater than the id **confirmed committed** for the producer | Treat as success; send the next batch |
-| Not committed, retry | 503 with `Retry-After` | `UNAVAILABLE` | Nothing was registered for this batch | Resend the same batch with the same id |
+| `BatchAlreadyCommitted` | 409 | `ALREADY_EXISTS` | The id is not greater than the id **confirmed committed** for the producer | Treat as success; send the next batch |
+| Not committed, retry | 503 with `Retry-After` | `UNAVAILABLE` | This batch is not known to be registered | Resend the same batch with the same id |
 
-409 is returned only when the server knows the id was committed: from `producer_sequence` under the
-lock, or from its record of ids it committed itself. It is never returned for an id that is only in
-progress. That is what makes "treat 409 as success" safe.
+Every failure that is not `BatchAlreadyCommitted` is reported as the third outcome, including a
+DuckLake commit whose outcome is unknown: the pending row (see *Recovery*) makes the resend safe.
+
+`BatchAlreadyCommitted` is a new exception type, raised only on sequenced queues and only when the
+server knows the id was committed: from `producer_sequence`, or from its own record of ids it
+committed. It is never raised for an id that is only in progress. That is what makes "treat 409 as
+success" safe. A queue without sequencing never returns 409.
+
+`OutOfSequenceBatch` keeps meaning "an earlier batch with this id or a higher one is still in
+progress". On every queue, sequenced or not, it becomes 503 / `UNAVAILABLE` (today it falls
+through to 400 in `IngestionService.getErrorStatus`), so a client resends rather than gives up.
 
 Consequences of rule 3:
 
@@ -114,55 +123,85 @@ commit SQL and the snapshot history.
 
 ## Commit path
 
-`DuckLakePostIngestionTask` changes as follows when sequencing is enabled for the queue. Three
-connections from `ConnectionPool` are used: `L` holds the lock, `W` reads and writes the sequence
-tables in autocommit mode, `D` runs the DuckLake transaction.
+When sequencing is enabled for the queue, the write task and `DuckLakePostIngestionTask` change as
+follows. Three connections from `ConnectionPool` are used: `L` holds the lock, `W` reads and writes
+the sequence tables in autocommit mode, `D` runs the DuckLake transaction.
 
 ```text
+-- before the bucket is written, no lock
+W: SELECT producer_id, batch_id FROM producer_sequence WHERE queue = ? AND producer_id = ANY(?)
+   batches at or below the stored id: fail with BatchAlreadyCommitted (409), drop from the bucket
+write the remaining batches to Parquet, as today
+
+-- registration
 D: BEGIN
 D: CALL ducklake_add_data_files(...)          -- base and sidecars, as today; outside the lock
 L: BEGIN
+L: postgres_execute(pg, 'SET LOCAL idle_in_transaction_session_timeout = 0')
 L: postgres_execute(pg, 'SET LOCAL lock_timeout = ''10s''')
 L: postgres_execute(pg, 'SELECT pg_advisory_xact_lock(hashtext(''dd_seq:QUEUE''))')
                                               -- blocks; raises an error on timeout
 W: resolve pending rows for the queue         -- see Recovery
 W: SELECT producer_id, batch_id FROM producer_sequence
-     WHERE queue = ? AND producer_id = ANY(?)  -- the bucket's producers only
-   split the bucket's batches (see below); if any batch is stale:
-     D: ROLLBACK, L: COMMIT, delete the files, complete each future as below
+     WHERE queue = ? AND producer_id = ANY(?)  -- again, now authoritative
+   classify every batch (see below); if any batch is excluded:
+     D: ROLLBACK, L: COMMIT, delete the files, settle the excluded batches,
+     write the rest again as a new bucket
 W: S = SELECT max(snapshot_id) FROM ducklake_snapshots('lake')
 W: INSERT INTO producer_sequence_pending (token, queue, producers, from_snapshot_id = S)
 D: CALL lake.set_commit_message('dazzleduck', 'ingest', extra_info => '{"dd_seq":"TOKEN"}')
-D: COMMIT                                     -- existing retry on a concurrent delete applies
+D: COMMIT
 W: look up the token's snapshot id (after S)
-W: upsert producer_sequence (batch_id, snapshot_id)
+W: upsert producer_sequence: batch_id = GREATEST(stored, new), snapshot_id
 W: DELETE FROM producer_sequence_pending WHERE token = ?
 L: COMMIT                                     -- releases the lock
 ```
 
-### The check is per batch, against the lowest id
+### Two checks, and what is excluded
 
-`IngestionResult.maxProducerIds()` holds only the highest id per producer in the bucket, and a
-bucket can hold several batches of one producer (the in-memory check allows it, and
-`combineBuckets` merges buckets). Checking the highest id would let a resent lower id through. So
-the check runs over each batch in the bucket, using `Bucket.batches()` and `Bucket.futures()`,
-which are aligned:
+The check before the write uses `producer_sequence` without the lock. `producer_sequence` only ever
+holds committed ids and only increases, so a batch at or below it is certainly a duplicate and can
+be answered with 409 at once, before any Parquet is written. This removes almost all resends from
+buckets. It may miss a commit that another instance makes after the read; the check under the lock
+catches those.
 
-- A batch is **stale** if its id is less than or equal to the stored id of its producer.
-- If no batch is stale, the bucket commits and `producer_sequence` takes the highest id per
-  producer.
-- If any batch is stale, nothing is committed: the batches share Parquet files, so the stale rows
-  cannot be left out. Each stale batch's future fails with `OutOfSequenceBatch` (409). Every other
-  batch's future fails with a retryable error (503), and its client resends it.
+The check under the lock runs over each batch in the bucket, using `Bucket.batches()` and
+`Bucket.futures()`, which are aligned. It does not use `IngestionResult.maxProducerIds()`, which
+holds only the highest id per producer: a bucket can hold several batches of one producer (the
+in-memory check allows it, and `combineBuckets` merges buckets), and checking the highest id would
+let a resent lower id through. `IngestionResult` gains the per-batch producer ids. A batch is
+**excluded** if:
 
-`IngestionResult` gains the per-batch producer ids so the commit path can do this, alongside
-`maxProducerIds`.
+- its id is at or below its producer's stored id: it fails with `BatchAlreadyCommitted` (409); or
+- its producer appears in a pending row that recovery could not yet resolve (see *The lock is not
+  a fence*): it fails with 503, and the client resends it later.
+
+If no batch is excluded, the bucket commits and `producer_sequence` takes the highest id per
+producer.
+
+If any batch is excluded, nothing is committed, because the batches share Parquet files and the
+excluded rows cannot be left out. The excluded batches are settled as above, and **the other
+batches are written again by the server as a new bucket**, keeping their futures; their clients
+see nothing but extra latency. This needs the batches' input kept until the bucket commits; today a
+failed bucket is dropped and every future fails (`BulkIngestQueue`, after
+`rollbackProducerSequences`), so this resubmission is new. A resubmitted bucket that hits another
+exclusion is resubmitted again, at most `max_resubmits` times (3 by default), after which its
+batches fail with 503.
+
+Because the check before the write removes known duplicates, an exclusion under the lock needs a
+resend to race a commit on another instance, or an unresolved pending row. It costs one Parquet
+write of the bucket, not a failed request for every producer in it.
 
 ### Lock key and timeout
 
 The key is computed in Postgres with `hashtext('dd_seq:' || queue)`, so every instance derives the
-same signed key regardless of JVM or DuckDB hashing. The queue name is embedded as an escaped
-string literal.
+same signed key regardless of JVM or DuckDB hashing.
+
+The queue name sits in a Postgres string literal, which itself sits in the DuckDB string literal
+passed to `postgres_execute`. It is therefore escaped twice: single quotes are doubled for the
+Postgres literal, and the result is doubled again for the DuckDB literal. The name of a queue with
+`producer_sequencing = true` is also validated against `[A-Za-z0-9_.-]+` when the queue is defined,
+so the escaping is a second line of defence. Queues without sequencing are not affected.
 
 The lock is taken with the blocking `pg_advisory_xact_lock` and `SET LOCAL lock_timeout`, both
 through `postgres_execute`. `postgres_execute` discards result rows, so the non-blocking
@@ -172,9 +211,21 @@ proceed without the lock. With `lock_timeout`, a wait that runs out raises an er
 ### Lock duration
 
 `ducklake_add_data_files` reads each file's Parquet footer, which can take hundreds of milliseconds
-on object storage, so it runs before the lock is taken. The lock covers only the check, the commit
-and the bookkeeping: about 10 to 50 ms, or about 20 to 100 commits per second per queue. Each
-commit carries a whole bucket.
+on object storage, so it runs before the lock is taken. The lock covers the check, the commit and
+the bookkeeping: about 10 to 50 ms, or about 20 to 100 commits per second per queue. Each commit
+carries a whole bucket.
+
+When the DuckLake `COMMIT` conflicts with a concurrent delete, today's retry
+(`DuckLakePostIngestionTask.addFilesInTransaction`) runs the whole registration again on a new
+connection. Under sequencing, the retry stays inside the lock and every attempt:
+
+1. runs `ducklake_add_data_files` again,
+2. calls `set_commit_message` with the **same token** (the pending row is unchanged), and
+3. commits.
+
+Retries add their footer reads and backoff (20 ms or more per attempt, up to 5 attempts) to the
+lock duration. They happen only when a delete, such as a retention job's, commits on the same
+table at the same moment, so the extra time is rare.
 
 If the queue is partitioned and `partition_expression` is not the producer id, one producer can
 appear in several partitions, so the lock is per queue, not per partition.
@@ -190,9 +241,39 @@ The pending row must be committed before the DuckLake commit while the lock is s
 cannot share `L`'s transaction: committing it would release the lock. Hence the separate
 autocommit connection `W`.
 
+`L` is idle in its transaction while `D` commits, so `SET LOCAL idle_in_transaction_session_timeout
+= 0` keeps a server-side timeout from ending it. Connection poolers in transaction mode (for
+example pgbouncer with `pool_mode = transaction`) are not supported between the server and the
+metadata database.
+
 No JDBC driver is added. The `postgres` extension is already loaded wherever the DuckLake metadata
 is in Postgres, and the compactor already runs SQL through `postgres_query` on DuckLake's attached
 metadata database (`CatalogSql`, `DuckDbTierCompactor`).
+
+### The lock is not a fence
+
+The lock lives on `L`'s Postgres backend, and the commit runs on `D`. If `L`'s backend goes away
+(a TCP reset, an operator killing it, the extension dropping the connection) while `D` is still
+committing, Postgres releases the lock and the writer is not told. Another instance can then take
+the lock while the first commit may still land. This is the handover race of the single-writer
+design, and the lock alone cannot prevent it.
+
+It is covered by the pending row, which the writer commits before its DuckLake commit, and by a
+**commit deadline**:
+
+- Recovery never decides "not committed" for a pending row younger than `commit_deadline`
+  (10 minutes by default). Such a row is **unresolved**: the instance holding the lock leaves it in
+  place, and every batch in its bucket whose producer appears in the row is excluded with 503.
+- `commit_deadline` must be longer than the longest a DuckLake commit can take: DuckLake's own
+  retries (`ducklake_max_retry_count` with its backoff) plus the metadata statements. Startup
+  checks it against those settings.
+- Once a pending row is older than `commit_deadline`, the commit that wrote it has either landed or
+  failed for good, so the token lookup is final.
+- The writer that lost its lock still finishes its bookkeeping. Its `producer_sequence` upsert
+  uses `GREATEST`, so it cannot move a row backwards, and deleting its own pending row is
+  harmless.
+
+So a lost lock can delay a producer's batches by up to `commit_deadline`, but cannot duplicate them.
 
 ### Commit message call
 
@@ -207,32 +288,41 @@ CALL ducklake_set_commit_message('lake', 'dazzleduck', 'ingest', extra_info => '
 
 ## Recovery
 
-A crash, or a DuckLake `COMMIT` whose outcome is unknown, between the DuckLake commit and the
-update of `producer_sequence` leaves a pending row.
+A crash, a lost lock, or a DuckLake `COMMIT` whose outcome is unknown, between the pending row and
+the update of `producer_sequence`, leaves a pending row.
 
 ### Resolving a pending row
 
-Always while holding the queue's lock. A pending row seen by the lock holder cannot belong to a
-commit in progress, because that commit would hold the lock:
+Always while holding the queue's lock:
 
 ```sql
+-- 1. the commit, if it landed
 SELECT snapshot_id FROM ducklake_snapshots('lake')
 WHERE snapshot_id > ?                              -- the row's from_snapshot_id
-  AND commit_extra_info = '{"dd_seq":"TOKEN"}'
+  AND commit_extra_info = '{"dd_seq":"TOKEN"}';
+
+-- 2. no snapshot after from_snapshot_id is missing
+SELECT count(*) = max(snapshot_id) - ? FROM ducklake_snapshots('lake')
+WHERE snapshot_id > ?;                             -- both: the row's from_snapshot_id
 ```
 
-- **The token is found:** the batch was committed. Apply the row's producers to
-  `producer_sequence` with that snapshot id, then delete the pending row.
-- **The token is not found, and every snapshot after `from_snapshot_id` still exists:** the batch
-  was not committed. Delete the pending row. "Still exists" means the oldest snapshot in
-  `ducklake_snapshots` is not newer than `from_snapshot_id + 1`.
-- **The token is not found, but snapshots after `from_snapshot_id` have been expired:** the outcome
-  cannot be known. Keep the row, log an error and count it in the queue's stats for an operator to
-  resolve. Recovery does not guess: guessing "committed" can lose a batch, and guessing "not
-  committed" can duplicate one.
+Snapshot ids are consecutive, so query 2 is true exactly when every snapshot after
+`from_snapshot_id` still exists. Comparing only the oldest snapshot would miss a snapshot expired
+by version (`ducklake_expire_snapshots` with `versions`), which leaves a gap in the middle.
 
-`from_snapshot_id` is always set, so a queue's first sequenced commit, or a queue whose
-`producer_sequence` rows were all removed by retention, is searched correctly.
+| Token found | Range complete | Row age | Decision |
+|---|---|---|---|
+| yes | any | any | **Committed.** Apply the row's producers to `producer_sequence` with that snapshot id (`GREATEST`), delete the row. |
+| no | yes | at least `commit_deadline` | **Not committed.** Delete the row. |
+| no | yes | under `commit_deadline` | **Unresolved.** Keep the row; its producers' batches are excluded with 503. |
+| no | no | any | **Unknowable.** Keep the row, log an error and count it in the queue's stats for an operator. Its producers' batches are excluded with 503 until the operator removes or applies the row. |
+
+Recovery never guesses: guessing "committed" can lose a batch, and guessing "not committed" can
+duplicate one. `from_snapshot_id` is always set, so a queue's first sequenced commit, or a queue
+whose `producer_sequence` rows were all removed by retention, is searched correctly.
+
+A DuckLake commit that fails with a known outcome (a statement or the commit was rejected) is
+handled in the same lock scope: the pending row is deleted before the lock is released.
 
 ### When rows are resolved
 
@@ -240,15 +330,18 @@ WHERE snapshot_id > ?                              -- the row's from_snapshot_id
 2. **By a sweep**, every `recovery_interval` (60 s by default) and once at startup, on every
    instance. For each queue with pending rows older than `recovery_interval`, the sweep takes the
    queue's lock (with the same timeout) and resolves them. A queue that has gone quiet therefore
-   has its rows resolved within a minute or two, not on its next commit.
+   has its rows resolved soon after `commit_deadline`, not on its next commit.
+3. **By the sequence endpoint**, for the queue it is asked about (see *Client*).
 
-The sweep is what makes snapshot expiry safe. The compactor expires snapshots after hours or days;
-the sweep resolves a row within about two `recovery_interval`s. Expiry would have to run with a
-retention shorter than that before the third case could occur, and startup rejects a
-`recovery_interval` longer than one hour to keep that margin.
+### Snapshot expiry
 
-A DuckLake commit that fails with a known outcome (a statement or the commit was rejected) is
-handled in the same lock scope: the pending row is deleted before the lock is released.
+A pending row is resolvable only while the snapshots after its `from_snapshot_id` exist. The
+compactor's snapshot expiry therefore never expires a snapshot newer than the oldest
+`from_snapshot_id` in `producer_sequence_pending` of that catalog: before calling
+`ducklake_expire_snapshots`, it lowers its `older_than` to that snapshot's time when the sequencing
+schema exists. A pending row that stays unresolved, for example because Postgres was unreachable
+for a long time, then holds expiry back instead of becoming unknowable. The compactor logs when it
+does so. The *Unknowable* case remains only for expiry run by hand.
 
 ## In-memory check
 
@@ -256,26 +349,33 @@ handled in the same lock scope: the pending row is deleted before the lock is re
 
 | Record | Filled from | A new batch with an id at or below it gets |
 |---|---|---|
-| `committedBatchIds` | `producer_sequence` when the queue starts, then every commit this instance makes | 409, `OutOfSequenceBatch` |
-| `inProgressBatchIds` | Batches accepted and not yet committed (today's map) | 503, retry |
+| `committedBatchIds` | Entries of `producer_sequence` loaded lazily for each producer the queue sees, then every commit this instance makes | 409, `BatchAlreadyCommitted` |
+| `inProgressBatchIds` | Batches accepted and not yet committed (today's map) | 503, `OutOfSequenceBatch` |
 
 A batch whose id is at or below the in-progress id but above the committed id is a resend of a
 batch that may still fail, so it is never answered with 409. Today's `rollbackProducerSequences`
 keeps rolling `inProgressBatchIds` back when a write fails.
 
-Both records are a pre-check, so most resends are rejected before any Parquet is written. With
-several instances `committedBatchIds` lags behind the other instances' commits; the check under the
-lock is the authoritative one.
+Both records are bounded, least-recently-used maps, like today's `inProgressBatchIds`. Today's
+limit, `MAX_PRODUCER_IDS = 10000`, is below the 16,000 producers this feature targets, so it
+becomes configurable (`max_producer_ids`, default 20000). An entry of `committedBatchIds` also
+expires after `retention`, so the map never answers 409 for a producer whose row housekeeping has
+deleted. An evicted entry only means a resend is caught by the checks against `producer_sequence`
+instead.
+
+Both records are a pre-check. With several instances `committedBatchIds` lags behind the other
+instances' commits; the checks against `producer_sequence` are the authoritative ones.
 
 ## Errors
 
 | Case | Result |
 |---|---|
-| A batch's id is at or below its producer's stored id | That batch fails with `OutOfSequenceBatch`: 409 over HTTP (today it falls through to 400 in `IngestionService.getErrorStatus`), `ALREADY_EXISTS` over Flight through `ErrorHandling`. The body names the stored and the proposed id. |
-| Other batches in a bucket that held a stale batch | 503 with `Retry-After` / `UNAVAILABLE`. Nothing was registered, and the files are deleted, as for `FilesNotRegisteredException`. |
-| A resend of an id that is only in progress | 503 with `Retry-After` / `UNAVAILABLE`. |
-| Lock not acquired within `lock_timeout_ms` | The whole bucket fails with 503 / `UNAVAILABLE`. Nothing was registered. |
-| Postgres unreachable | Same as a lock timeout. |
+| A batch's id is at or below its producer's committed id | `BatchAlreadyCommitted`: 409 over HTTP, `ALREADY_EXISTS` over Flight through `ErrorHandling`. The body names the stored and the proposed id. |
+| A batch's id is at or below an id still in progress | `OutOfSequenceBatch`: 503 with `Retry-After` / `UNAVAILABLE`, on every queue. |
+| Other batches of a bucket in which a batch was excluded under the lock | Written again by the server as a new bucket; after `max_resubmits`, 503. |
+| A batch whose producer has an unresolved or unknowable pending row | 503 with `Retry-After` / `UNAVAILABLE`. |
+| Lock not acquired within `lock_timeout_ms`, or Postgres unreachable | The whole bucket fails with 503 / `UNAVAILABLE`. Nothing was registered and the files are deleted, as for `FilesNotRegisteredException`. |
+| The DuckLake `COMMIT` fails with an unknown outcome | 503 / `UNAVAILABLE` (today a plain `RuntimeException`, which maps to 400). The files are kept, since they may be registered, and the pending row stays for recovery. The client's resend is then accepted or answered 409. |
 | A pending row whose outcome cannot be known | Logged as an error and counted in the queue's stats; the row is kept. |
 
 ## Configuration
@@ -283,7 +383,7 @@ lock is the authoritative one.
 Per queue, in `ingestion_queue_table_mapping` and the dynamic queue registry:
 
 ```hocon
-producer_sequencing = true   # default false: today's behaviour
+producer_sequencing = true   # default false: today's behaviour, except OutOfSequenceBatch becomes 503
 ```
 
 Global, under `ingestion.producer_sequencing`:
@@ -292,7 +392,10 @@ Global, under `ingestion.producer_sequencing`:
 |---|---|---|
 | `schema` | `dazzleduck` | Postgres schema that holds the two tables |
 | `lock_timeout_ms` | `10000` | Longest wait for a queue's lock |
-| `recovery_interval` | `60s` | How often the sweep resolves pending rows; at most `1h` |
+| `commit_deadline` | `10m` | Age after which a pending row's commit is settled; must exceed the longest DuckLake commit |
+| `recovery_interval` | `60s` | How often the sweep resolves pending rows |
+| `max_resubmits` | `3` | Times the server writes a bucket again after exclusions |
+| `max_producer_ids` | `20000` | Size of each in-memory record per queue |
 | `retention` | `30d` | `producer_sequence` rows not updated for this long are deleted. This is the deduplication window. |
 
 Startup fails if `producer_sequencing` is set on a queue whose DuckLake metadata is not in
@@ -322,17 +425,27 @@ offset, a file offset) or read it from the server at startup:
 
 ```text
 GET /v1/ingest/sequence?ingestion_queue=QUEUE&producer_id=PRODUCER
--> {"batch_id": 42, "snapshot_id": 1187}
+-> 200 {"batch_id": 42, "snapshot_id": 1187}
+-> 503 with Retry-After, while the producer has an unresolved pending row
 ```
+
+The endpoint takes the queue's lock and resolves the queue's pending rows before it reads
+`producer_sequence`. Reading it without doing so could report an id below one already committed:
+the producer would reuse that id for new data, which would then be answered 409 and lost. If the
+producer appears in a pending row that stays unresolved or unknowable, the endpoint answers 503.
 
 A producer that takes a new id on every start needs neither, but is not deduplicated across its own
 restarts.
 
 ## Housekeeping
 
-The compactor's housekeeping deletes `producer_sequence` rows not updated for longer than
-`retention`. It does not touch `producer_sequence_pending`: pending rows are only resolved by the
-check under the queue's lock (commit path or sweep), never deleted unchecked.
+The compactor's housekeeping:
+
+1. deletes `producer_sequence` rows not updated for longer than `retention`;
+2. limits snapshot expiry to keep every pending row resolvable (see *Snapshot expiry*).
+
+It never deletes `producer_sequence_pending` rows: they are only resolved by the check under the
+queue's lock (commit path, sweep or sequence endpoint).
 
 ## Testing
 
@@ -341,32 +454,52 @@ check under the queue's lock (commit path or sweep), never deleted unchecked.
 2. A crash between the DuckLake commit and the `producer_sequence` update (a hook after the
    commit), on a queue's **first** sequenced commit: the next commit, on another task, finds the
    token and applies the pending row.
-3. The same crash on a queue that then receives no traffic: the sweep resolves the row within two
-   `recovery_interval`s.
-4. A pending row whose snapshot range was expired: the row is kept and reported, not deleted.
-5. A DuckLake commit that fails: the pending row is deleted and the batch can be resent.
-6. A bucket with one stale batch and new batches from other producers: the stale batch gets 409,
-   the others get 503, nothing is registered, the files are deleted, and the resent batches commit.
-7. A bucket holding a resent id below the stored one and a new id above it, for one producer: the
-   resend gets 409 and the new batch gets 503.
-8. A resend of a batch that is still in progress on the same instance: 503, never 409; if the
-   original then fails, the resend commits.
-9. A lock held by another connection beyond `lock_timeout_ms`: 503, nothing registered.
-10. End to end over HTTP and Flight against Testcontainers Postgres: 409 and `ALREADY_EXISTS`, 503
+3. The same crash on a queue that then receives no traffic: the sweep resolves the row once it is
+   older than `commit_deadline`.
+4. A lost lock: `L`'s backend is terminated (`pg_terminate_backend`) while `D` commits slowly.
+   Another task takes the lock, leaves the young pending row unresolved and answers the producer's
+   resend with 503; once the first commit lands, the resend is answered 409. No duplicate.
+5. A snapshot expired by version inside a pending row's range: the row is reported as unknowable,
+   not deleted.
+6. Compactor expiry with a pending row present: no snapshot newer than its `from_snapshot_id` is
+   expired.
+7. A DuckLake commit that fails with a known outcome: the pending row is deleted and the batch can
+   be resent.
+8. A DuckLake commit that fails with an unknown outcome: 503, the files are kept, and the resend
+   is answered according to whether the commit landed.
+9. A commit that conflicts with a concurrent delete: the retry sets the same token, and recovery
+   after a crash finds it.
+10. A resend that races a commit on another instance, in a bucket with other producers: the resend
+    gets 409, the other batches are written again by the server and commit, and their clients see
+    200.
+11. A bucket holding a resent id below the stored one and a new id above it, for one producer: the
+    resend gets 409 and the new batch commits after the resubmission.
+12. A resend of a batch still in progress on the same instance: 503, never 409, on sequenced and
+    non-sequenced queues; if the original then fails, the resend commits.
+13. A lock held by another connection beyond `lock_timeout_ms`: 503, nothing registered.
+14. The sequence endpoint while a pending row is unresolved: 503; after it is resolved, the
+    committed id.
+15. A sequenced queue whose name contains a single quote is rejected at definition; the escaping
+    is tested on its own.
+16. End to end over HTTP and Flight against Testcontainers Postgres: 409 and `ALREADY_EXISTS`, 503
     and `UNAVAILABLE`.
 
 ## To verify before implementing
 
 1. Within one DuckDB transaction, `postgres_execute` keeps using the same Postgres backend until
    `COMMIT`, so `pg_advisory_xact_lock` is held for the whole transaction, and `SET LOCAL` applies
-   to the lock statement that follows it. If it does not, use a dedicated JDBC connection
+   to the statements that follow it. If it does not, use a dedicated JDBC connection
    (`org.postgresql:postgresql`) holding a session-level lock instead.
 2. Advisory locks can be taken in the transactions the `postgres` extension opens, including
    read-only ones.
 3. `lock_timeout` applies to waits on advisory locks, so a blocked `pg_advisory_xact_lock` raises
    an error rather than waiting forever.
+4. The `postgres` extension does not close or recycle a pooled connection that has an open
+   transaction, so `L` keeps its backend for the lock's lifetime.
+5. Snapshot ids in `ducklake_snapshots` are consecutive, which query 2 of *Resolving a pending row*
+   relies on.
 
-A test against Testcontainers Postgres with two threads on the same queue settles all three.
+A test against Testcontainers Postgres with two threads on the same queue settles 1 to 4.
 
 The snapshot id written to `producer_sequence.snapshot_id` is looked up by token after the commit,
 not taken from `ducklake_last_committed_snapshot`, which is per catalog rather than per connection
@@ -384,10 +517,11 @@ and so can report another queue's commit.
 
 | Part | Lines |
 |---|---|
-| Lock, per-batch check, pending row and recovery in the commit path; configuration | 250 |
+| Lock, both checks, pending row, commit deadline and recovery in the commit path; configuration | 300 |
+| Server-side resubmission of a bucket's remaining batches | 80 |
 | Recovery sweep | 50 |
-| Committed and in-progress records in `BulkIngestQueue`; per-batch ids in `IngestionResult` | 50 |
-| `OutOfSequenceBatch` mapping to 409 and `ALREADY_EXISTS`, retryable 503; stats | 50 |
+| Committed and in-progress records in `BulkIngestQueue`; per-batch ids in `IngestionResult` | 60 |
+| `BatchAlreadyCommitted` (409, `ALREADY_EXISTS`); `OutOfSequenceBatch` and unknown commits as 503; stats | 60 |
 | Clients: producer and batch ids, one batch in flight, the three outcomes | 100 |
-| Sequence endpoint and housekeeping | 60 |
-| Tests | 350 |
+| Sequence endpoint, housekeeping and the compactor's expiry limit | 100 |
+| Tests | 500 |
