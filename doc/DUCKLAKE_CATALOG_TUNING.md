@@ -17,10 +17,19 @@ CREATE INDEX CONCURRENTLY ON ducklake_data_file          (table_id, begin_snapsh
 CREATE INDEX CONCURRENTLY ON ducklake_delete_file        (table_id, begin_snapshot);
 CREATE INDEX CONCURRENTLY ON ducklake_file_column_stats  (table_id, column_id);
 CREATE INDEX CONCURRENTLY ON ducklake_file_column_stats  (data_file_id);
+
+-- For compaction (ducklake_merge_adjacent_files and the compactor's discovery query):
+CREATE INDEX CONCURRENTLY ducklake_file_partition_value_table_file
+  ON ducklake_file_partition_value (table_id, data_file_id);    -- Postgres 18; see below for 17
+CREATE INDEX CONCURRENTLY ducklake_data_file_table_size
+  ON ducklake_data_file (table_id, file_size_bytes);
 ```
 
-All four are zero-downtime, need no schema migration, and leave every primary key untouched. Do not
-partition these tables — see [Why not partitioning](#why-not-partitioning).
+All six are zero-downtime, need no schema migration, and leave every primary key untouched. The last
+two are additions, not replacements: none of the first four can be modified to serve compaction —
+see [Why the existing indexes stay as they are](#why-the-existing-indexes-stay-as-they-are). The
+partition-value index matters most: on a million-file catalog it made merge commits 17x faster. Do
+not partition these tables — see [Why not partitioning](#why-not-partitioning).
 
 > **Changed from an earlier revision.** The fourth index was `USING brin (data_file_id)`, on the
 > strength of a measured heap correlation of 0.9999642 — measured on an insert-only table, with no
@@ -63,6 +72,10 @@ Only some reads carry a `table_id` predicate:
 | `ducklake_table_stats`, `ducklake_table_column_stats`, `ducklake_schema_versions` | `table_id = ?` | yes |
 | `ducklake_file_column_stats` | `column_id = ? AND table_id = ?` | yes |
 | `ducklake_file_column_stats` | `data_file_id IN (...)` (DELETE, from compaction) | **no** |
+| `ducklake_data_file` | `table_id = ? AND file_size_bytes >= ? AND file_size_bytes < ?`, twice per `merge_adjacent_files` call (DuckLake's `end_snapshot IS NULL` is applied in DuckDB, not sent) | yes |
+| `ducklake_file_partition_value` | `table_id = ?`, once per `merge_adjacent_files` call | yes |
+| `ducklake_file_partition_value` | none — the whole table, once per `merge_adjacent_files` call | no |
+| `ducklake_file_partition_value` | `data_file_id IN (...)` (DELETE, from every merge commit and snapshot expiry) | **no** |
 | `ducklake_column`, `ducklake_column_tag`, `ducklake_partition_info`, `ducklake_partition_column`, `ducklake_sort_info`, `ducklake_sort_expression`, `ducklake_table` | none | no |
 
 Two consequences worth internalising:
@@ -206,6 +219,155 @@ index is sufficient and partitioning is not warranted. At 300k rows (100 tables 
 | partitioned(8) + local btree | 0.26 ms |
 
 The index is worth 36x. Partitioning *on top of* the index is worth nothing.
+
+## Compaction — partition values and files by size
+
+Compaction is the catalog's busiest client: the compactor runs `ducklake_merge_adjacent_files` once
+per table per pass on every tier, and each call reads the catalog and, when it merges, commits. Both
+sides were measured on a million-file catalog — see [Method](#method) and
+`tools/catalog-index-bench`.
+
+### What a merge does to the catalog
+
+Captured with `log_statement = all` from the patched DuckLake (`v1.5.6-dazzleduck.5`) during one
+`ducklake_merge_adjacent_files` call with `max_compacted_files` set, as the compactor always calls it:
+
+| Step | Statement (inner `SELECT` of the `COPY`, or the DML) |
+|---|---|
+| plan the groups | `ducklake_data_file WHERE table_id = ? AND file_size_bytes >= ? AND file_size_bytes < ?` |
+| | `ducklake_file_partition_value WHERE table_id = ?` |
+| | `ducklake_delete_file WHERE table_id = ?` |
+| build the file list | `ducklake_data_file`, same predicate, wider columns |
+| | `ducklake_file_partition_value` — **no `WHERE` at all** |
+| | `ducklake_delete_file WHERE table_id = ?` |
+| commit | `DELETE ... WHERE data_file_id IN (...)` on `ducklake_data_file`, `ducklake_file_column_stats`, `ducklake_delete_file`, `ducklake_file_partition_value`, `ducklake_file_variant_stats`; then inserts for the merged file |
+
+Three things follow:
+
+- **`end_snapshot IS NULL` is not sent.** DuckLake's own query filters on it, but the Postgres scanner
+  pushes only the `table_id` and size comparisons, and applies the rest in DuckDB. A partial index on
+  live files (`WHERE end_snapshot IS NULL`) is therefore never used by a merge call.
+- **A merge deletes its source files' rows outright** rather than setting `end_snapshot`. History is
+  not lost: the merged file stores each row's original snapshot id and starts at the oldest source
+  file's snapshot, so a read at an older snapshot filters it by row. The old Parquet files wait in
+  `ducklake_files_scheduled_for_deletion` for the cleanup after the retention window. Keeping the
+  source rows would only leave orphans — but deleting them by `data_file_id` is a sequential scan of
+  `ducklake_file_partition_value` on every commit unless that column is indexed.
+- **One read per call has no predicate.** With `max_compacted_files` set, the patched DuckLake limits
+  the file list to the candidate files with `data_file_id IN (SELECT ... FROM candidate_files)`, which
+  the scanner cannot push down, and drops the `table_id` filter it otherwise uses. So every call copies
+  the whole catalog's partition values into DuckDB. No index can help a read with no predicate; see
+  [What indexes cannot fix](#what-indexes-cannot-fix).
+
+The compactor's own discovery query runs inside Postgres (one per tier and database, at most every
+5 s) and reads live files in the tier's band across all tables, joined to their partition values.
+
+### Measured
+
+A million data files, 90% in one table and the rest across 20 small tables, two partition keys per
+file, sizes across the three tier bands, churned with merge and ingest commits before measuring.
+Postgres 18.4. Each configuration adds indexes to the four in [What to do](#what-to-do); every
+configuration starts from an identical copy of the data. Reads are compared by buffers, because their
+timings varied up to 2x between runs of the same plan on the test machine.
+
+| Configuration (added to the four) | Commits/s | Merge commit | Ingest commit | Added index size |
+|---|---|---|---|---|
+| none | 88 | 163 ms | 5.6 ms | — |
+| partial `data_file (table_id, file_size_bytes) WHERE end_snapshot IS NULL` + `partition_value (table_id)` | 97 | 149 ms | 5.0 ms | 40 MB |
+| `data_file (table_id, file_size_bytes)` + `partition_value (table_id)` | 77 | 185 ms | 7.0 ms | 40 MB |
+| **`data_file (table_id, file_size_bytes)` + `partition_value (table_id, data_file_id)`** | **687** | **9.5 ms** | **4.6 ms** | **74 MB** |
+| `data_file (table_id, file_size_bytes)` + `partition_value (table_id)` + `partition_value (data_file_id)` | 626 | 10.6 ms | 5.0 ms | 79 MB |
+
+Writes: 4 clients, 3 ingest commits to 1 merge commit. WAL per transaction did not grow with the
+extra indexes (18.7 kB with none, 16.1 kB with the recommended pair).
+
+| Read | Without | With the recommended pair |
+|---|---|---|
+| merge call, small table: files in the minor band | 4,518 buffers | 2,248 buffers |
+| merge call, small table: files in the mega band | 4,518 buffers | 1,019 buffers |
+| merge call, small table: partition values by table | 14,827 buffers (43 ms) | 7,262 buffers (8–18 ms) |
+| merge call, large table: any of the above | sequential scan | sequential scan, same buffers |
+| merge call: all partition values (no predicate) | 14,827 buffers, 2M rows | unchanged |
+| discovery, minor / major / mega | 129,427 buffers each | 83,046 / 73,269 / 59,163 buffers |
+| query path: `table_id = ? AND begin_snapshot <= ?` | unchanged | unchanged |
+
+### `ducklake_file_partition_value (table_id, data_file_id)`
+
+It serves both access paths on this table:
+
+- **The merge call's per-table read** (`table_id = ?`) through the leading column.
+- **The commit's delete** (`data_file_id IN (...)`) through Postgres 18's skip scan of the leading
+  column: one probe per distinct table, which a catalog has few of. The plan reads
+  `Index Searches: 24` and takes 0.4 ms for twelve files, against a sequential scan of two million rows
+  without it. This delete is where the 17x merge-commit gain comes from.
+
+`(table_id)` alone serves only the read, and measured no better than having no index on the write
+side. Two separate indexes, `(table_id)` and `(data_file_id)`, perform the same as the composite but
+cost one more index to maintain.
+
+**On Postgres 17 and earlier**, which have no skip scan, a non-leading `data_file_id` is unusable
+(see [Why a btree on `data_file_id`](#why-a-btree-on-data_file_id)). Use the two separate indexes
+there.
+
+### `ducklake_data_file (table_id, file_size_bytes)`
+
+Not partial, because the merge calls never send `end_snapshot IS NULL`. It matches their predicate —
+`table_id = ?` plus the tier's size range — so a call reads only its table's files in its band rather
+than all of the table's files through `(table_id, begin_snapshot)`: half the buffers for the minor
+band of a small table, a quarter for the mega band. Discovery, which has no `table_id` filter, reads
+36–55% fewer buffers with it. It is the less valuable of the two, but cheap: 27 MB at a million
+files, with no measurable write cost.
+
+`table_id` leads because the merge calls filter on it; a `file_size_bytes`-first index would suit
+discovery alone and make every merge call range over every table's files in the band.
+
+### Skew: one large table and a few small ones
+
+The table holding most of the files gains nothing on reads. `table_id = <large>` matches most rows,
+so the planner correctly keeps the sequential scan, with the same buffers in every configuration —
+the plans are chosen per value because DuckLake sends `table_id` as a literal. The small tables gain
+the most: without the indexes every call for a small table pays a scan of the large table's rows. The
+write-side gain from the partition-value index applies to every merge commit, large table or small.
+
+### What indexes cannot fix
+
+Two reads in every merge call stay sequential scans whatever is indexed: the unfiltered read of all
+partition values, and the large table's own partition values. A DuckLake change would remove the
+first and shrink the second:
+
+- **Keep the `table_id` filter** next to the candidate filter in the file-list read
+  (`WHERE table_id = ? AND data_file_id IN (SELECT ... FROM candidate_files)`). The scanner pushes
+  `table_id = ?` down, so Postgres returns one table's partition values — served by the index above
+  for a small table — instead of the whole catalog's, and DuckDB applies the candidate filter to that.
+- **Narrow the large table's read** by also sending the candidates' `data_file_id` range as constants
+  (`data_file_id BETWEEN ? AND ?`), which needs DuckLake to compute the candidates before it reads the
+  partition values. Candidates are a table's oldest files in the band, so their ids are clustered.
+
+### Why the existing indexes stay as they are
+
+- **`ducklake_data_file (table_id, begin_snapshot)`** serves the query path,
+  `table_id = ? AND begin_snapshot <= ?`. `file_size_bytes` placed after `begin_snapshot` would not
+  help, since `begin_snapshot` is itself a range. It does serve the merge calls' `table_id` prefix
+  when nothing better exists, which is the "without" column above.
+- **`ducklake_delete_file (table_id, begin_snapshot)`** already serves the merge calls' delete-file
+  reads. The commit's `DELETE ... WHERE data_file_id IN (...)` on this table is not indexed, but delete
+  files are few.
+- **The two `ducklake_file_column_stats` indexes** already serve the commit's stats delete
+  (`data_file_id`) and are untouched by compaction's reads.
+
+### Verifying on your catalog
+
+```sql
+SELECT relname, seq_scan, seq_tup_read, idx_scan, n_live_tup, n_dead_tup
+FROM pg_stat_user_tables
+WHERE relname IN ('ducklake_data_file', 'ducklake_file_partition_value');
+
+SELECT indexrelname, idx_scan FROM pg_stat_user_indexes
+WHERE indexrelname IN ('ducklake_file_partition_value_table_file', 'ducklake_data_file_table_size');
+```
+
+Compare before and an hour after. Sequential scans on `ducklake_file_partition_value` drop sharply
+but not to zero: the unfiltered read and the largest table's read remain.
 
 ## Why not partitioning
 
@@ -363,3 +525,26 @@ relative comparisons between index choices, not as absolute latency predictions.
 - The `ducklake_data_file` partitioning conclusion was tested at 300k and 3M rows, with both
   contiguous and interleaved physical layouts. Partitioning did win in one case — 100 tables with a
   scattered layout, 2.25 ms vs 1.42 ms — and lost once table count grew to 1000.
+
+### Compaction measurements
+
+The [Compaction](#compaction--partition-values-and-files-by-size) section was measured separately,
+with `tools/catalog-index-bench`, and avoids the two gaps above:
+
+- **Setup:** Postgres 18.4 (the version of the production catalog it was written for) and DuckDB
+  v1.5.6 with the patched DuckLake `v1.5.6-dazzleduck.5`, in Docker on a single macOS machine,
+  `shared_buffers` 1 GB.
+- **Real DDL and statements:** DuckLake created the catalog. Every read is a statement it sent during
+  a `ducklake_merge_adjacent_files` call or a table scan, captured with `log_statement = all`; the
+  write scripts reproduce the captured ingest and merge commits; the discovery queries are rendered
+  from the compactor's source.
+- **Synthetic data, with churn:** one million generated data files (90% in one table, 20 small tables,
+  two partition keys, 3% retired, 1% with a delete file), then 2,000 merge and 6,000 ingest commits and
+  `VACUUM ANALYZE` before any measurement, so the heap has the holes a compacted catalog has.
+- **Concurrency on the write side:** pgbench, 4 clients, 30 s per configuration. Reads are
+  `EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)`, median of five warm runs, single client.
+
+Read timings varied up to 2x between configurations with identical plans and buffer counts, so the
+read comparison uses buffers. The data distribution is a guess at production's; check your catalog's
+skew and delete-file share before generalising the read numbers. The write-side result does not
+depend on skew: every merge commit deletes by `data_file_id`.
