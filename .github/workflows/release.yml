@@ -251,3 +251,16 @@ jobs:
             --title "${{ github.ref_name }}" \
             --generate-notes \
             --latest
+
+  # native-binaries.yml and arrow2tsv.yml attach their binaries only if the release already exists;
+  # this attaches the ones that finished before it did.
+  attach-binaries:
+    name: Attach binaries
+    needs: github-release
+    if: github.ref_type == 'tag'
+    permissions:
+      contents: write
+      actions: read
+    uses: ./.github/workflows/attach-release-binaries.yml
+    with:
+      tag: ${{ github.ref_name }}
