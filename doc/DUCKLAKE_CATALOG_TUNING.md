@@ -222,8 +222,9 @@ The index is worth 36x. Partitioning *on top of* the index is worth nothing.
 
 ## Compaction — partition values and files by size
 
-Compaction is the catalog's busiest client: the compactor runs `ducklake_merge_adjacent_files` once
-per table per pass on every tier, and each call reads the catalog and, when it merges, commits. Both
+Compaction reads the catalog on every pass: for each tier, the compactor's discovery query lists the
+tables with work, and it runs `ducklake_merge_adjacent_files` for each of them; each call reads the
+catalog and, when it merges, commits. Both
 sides were measured on a million-file catalog — see [Method](#method) and
 `tools/catalog-index-bench`.
 
@@ -255,7 +256,8 @@ Three things follow:
   `ducklake_file_partition_value` on every commit unless that column is indexed.
 - **One read per call has no predicate.** With `max_compacted_files` set, the patched DuckLake limits
   the file list to the candidate files with `data_file_id IN (SELECT ... FROM candidate_files)`, which
-  the scanner cannot push down, and drops the `table_id` filter it otherwise uses. So every call copies
+  the scanner cannot push down, and drops the `table_id` filter it otherwise uses.
+  `ducklake_rewrite_data_files` (the compactor's housekeeping) builds the same read. So every call copies
   the whole catalog's partition values into DuckDB. No index can help a read with no predicate; see
   [What indexes cannot fix](#what-indexes-cannot-fix).
 
@@ -297,8 +299,7 @@ It serves both access paths on this table:
 
 - **The merge call's per-table read** (`table_id = ?`) through the leading column.
 - **The commit's delete** (`data_file_id IN (...)`) through Postgres 18's skip scan of the leading
-  column: one probe per distinct table, which a catalog has few of. The plan reads
-  `Index Searches: 24` and takes 0.4 ms for twelve files, against a sequential scan of two million rows
+  column, with no heap scan. The plan reads `Index Searches: 24` and takes 0.4 ms for twelve files, against a sequential scan of two million rows
   without it. This delete is where the 17x merge-commit gain comes from.
 
 `(table_id)` alone serves only the read, and measured no better than having no index on the write
@@ -316,7 +317,8 @@ Not partial, because the merge calls never send `end_snapshot IS NULL`. It match
 than all of the table's files through `(table_id, begin_snapshot)`: half the buffers for the minor
 band of a small table, a quarter for the mega band. Discovery, which has no `table_id` filter, reads
 36–55% fewer buffers with it. It is the less valuable of the two, but cheap: 27 MB at a million
-files, with no measurable write cost.
+files. Its write cost could not be separated from run-to-run noise: config D, which includes it, had
+the fastest ingest commit (4.6 ms against 5.6 ms with the spec indexes only).
 
 `table_id` leads because the merge calls filter on it; a `file_size_bytes`-first index would suit
 discovery alone and make every merge call range over every table's files in the band.
@@ -332,13 +334,16 @@ write-side gain from the partition-value index applies to every merge commit, la
 ### What indexes cannot fix
 
 Two reads in every merge call stay sequential scans whatever is indexed: the unfiltered read of all
-partition values, and the large table's own partition values. A DuckLake change would remove the
-first and shrink the second:
+partition values, and the large table's own partition values. DuckLake changes remove the first and
+would shrink the second:
 
 - **Keep the `table_id` filter** next to the candidate filter in the file-list read
   (`WHERE table_id = ? AND data_file_id IN (SELECT ... FROM candidate_files)`). The scanner pushes
   `table_id = ?` down, so Postgres returns one table's partition values — served by the index above
   for a small table — instead of the whole catalog's, and DuckDB applies the candidate filter to that.
+  This is [dazzleduck-web/ducklake#4](https://github.com/dazzleduck-web/ducklake/pull/4), for both
+  the capped merge and `ducklake_rewrite_data_files`. It cut the read from 710 ms to 28 ms for a small
+  table; the large table's read barely changes (721 ms to 652 ms), since it is most of the catalog.
 - **Narrow the large table's read** by also sending the candidates' `data_file_id` range as constants
   (`data_file_id BETWEEN ? AND ?`), which needs DuckLake to compute the candidates before it reads the
   partition values. Candidates are a table's oldest files in the band, so their ids are clustered.
@@ -531,7 +536,7 @@ relative comparisons between index choices, not as absolute latency predictions.
 The [Compaction](#compaction--partition-values-and-files-by-size) section was measured separately,
 with `tools/catalog-index-bench`, and avoids the two gaps above:
 
-- **Setup:** Postgres 18.4 (the version of the production catalog it was written for) and DuckDB
+- **Setup:** Postgres 18.4 (the version of the target catalog) and DuckDB
   v1.5.6 with the patched DuckLake `v1.5.6-dazzleduck.5`, in Docker on a single macOS machine,
   `shared_buffers` 1 GB.
 - **Real DDL and statements:** DuckLake created the catalog. Every read is a statement it sent during
