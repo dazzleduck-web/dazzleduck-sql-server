@@ -22,13 +22,19 @@ public interface SqlAuthorizer {
 
     ObjectMapper TABLE_ACCESS_MAPPER = new ObjectMapper();
 
-    SqlAuthorizer NOOP_AUTHORIZER = NOOPAuthorizer.INSTANCE;
+    // Each constant is its own instance, never an implementation's INSTANCE field. This interface has
+    // default methods, so initializing an implementation initializes the interface first; a constant
+    // that read the implementation's INSTANCE then saw null, and kept it for the rest of the JVM,
+    // whenever an implementation was touched before this interface. The authorizers hold no state,
+    // so a second instance changes nothing. Constructing one here while its class is mid-initialization
+    // on the same thread is safe: no constructor reads static state.
+    SqlAuthorizer NOOP_AUTHORIZER = new NOOPAuthorizer();
 
-    SqlAuthorizer RESTRICTED_DATASOURCE_AUTHORIZER = RestrictedDatasourceOnlyAuthorizer.INSTANCE;
+    SqlAuthorizer RESTRICTED_DATASOURCE_AUTHORIZER = new RestrictedDatasourceOnlyAuthorizer();
 
-    SqlAuthorizer SELECT_ONLY_AUTHORIZER = SelectOnlyAuthorizer.INSTANCE;
+    SqlAuthorizer SELECT_ONLY_AUTHORIZER = new SelectOnlyAuthorizer();
 
-    SqlAuthorizer RESTRICT_READ_ONLY_AUTHORIZER = RestrictedReadOnlyAuthorizer.INSTANCE;
+    SqlAuthorizer RESTRICT_READ_ONLY_AUTHORIZER = new RestrictedReadOnlyAuthorizer();
 
     static JsonNode addFilterViaCtes(JsonNode query, JsonNode filter) {
         return Transformations.injectFilterCtes(query, filter);

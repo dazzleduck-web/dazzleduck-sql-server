@@ -56,9 +56,9 @@ import static io.dazzleduck.sql.common.Headers.HEADER_TOKEN_REDIRECT;
  */
 public class RestrictedDatasourceOnlyAuthorizer implements SqlAuthorizer {
 
-    public static SqlAuthorizer INSTANCE = new RestrictedDatasourceOnlyAuthorizer();
+    public static final SqlAuthorizer INSTANCE = new RestrictedDatasourceOnlyAuthorizer();
 
-    private RestrictedDatasourceOnlyAuthorizer() {
+    RestrictedDatasourceOnlyAuthorizer() {
 
     }
 
