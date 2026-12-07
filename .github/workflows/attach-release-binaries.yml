@@ -1,0 +1,68 @@
+name: Attach release binaries
+
+# Attaches the binaries that native-binaries.yml and arrow2tsv.yml built for a tag to that tag's
+# GitHub release.
+#
+# Those workflows start on the tag and attach their own binary, but only if the release already
+# exists. release.yml creates the release after the images are published, so a binary job that
+# finished earlier left its file in its run's artifacts only. release.yml calls this right after
+# creating the release; run it by hand (Actions > Attach release binaries > Run workflow) for an
+# older tag, or after re-running a failed binary job.
+#
+# It takes whatever artifacts the latest run of each workflow for the tag has uploaded, finished or
+# not. A binary job uploads its artifact before checking for the release, so any job this misses
+# finds the release in place and attaches its own file. Re-running is harmless: --clobber replaces
+# an asset with the same name.
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag, e.g. v0.2.27"
+        type: string
+        required: true
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  attach:
+    name: Attach binaries to ${{ inputs.tag }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: Download and attach
+        run: |
+          set -euo pipefail
+          gh release view "$TAG" > /dev/null || { echo "::error::no GitHub release for $TAG" >&2; exit 1; }
+          dir="$(mktemp -d)"
+          for workflow in native-binaries.yml arrow2tsv.yml; do
+            run=$(gh run list --workflow "$workflow" --branch "$TAG" -L 1 --json databaseId -q '.[0].databaseId // empty')
+            if [ -z "$run" ]; then
+              echo "::warning::no $workflow run for $TAG"
+              continue
+            fi
+            echo "$workflow: run $run ($(gh run view "$run" --json status,conclusion -q '.status+" "+.conclusion'))"
+            gh run download "$run" -D "$dir/$workflow" || echo "::warning::$workflow run $run has no artifacts yet"
+          done
+          shopt -s nullglob
+          files=("$dir"/*/*/*)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "::warning::nothing to attach to $TAG"
+            exit 0
+          fi
+          printf '  %s\n' "${files[@]##*/}"
+          gh release upload "$TAG" "${files[@]}" --clobber
+          {
+            echo "### Attached to \`$TAG\`"
+            printf -- '- `%s`\n' "${files[@]##*/}"
+          } >> "$GITHUB_STEP_SUMMARY"

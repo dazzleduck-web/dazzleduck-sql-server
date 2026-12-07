@@ -146,8 +146,11 @@ release if it already exists:
 - `.github/workflows/arrow2tsv.yml` builds `arrow2tsv` for Linux, macOS and Windows on amd64 and
   arm64
 
-A release created after those runs finished doesn't have them yet, so attach them from the runs'
-artifacts (wait for both runs to finish; workflow artifacts expire):
+`release.yml` creates the release itself (`--generate-notes`) and then runs
+`.github/workflows/attach-release-binaries.yml`, which attaches every binary those runs had already
+built; a binary job still running when the release appears attaches its own. After re-running a
+failed binary job, or for a release created by hand, run **Attach release binaries** from the Actions
+tab with the tag, or attach them from the runs' artifacts yourself (workflow artifacts expire):
 
 ```bash
 for workflow in native-binaries.yml arrow2tsv.yml; do
