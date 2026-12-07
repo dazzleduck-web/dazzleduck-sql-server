@@ -1,12 +1,15 @@
 # Durable Producer Sequencing — Design Specification
 
-Status: **proposed**, not implemented.
+Status: **proposed**, not implemented. Two designs are described: **option A**, most of this
+document, which needs no change to the DuckLake extension, and **option B**, a commit condition in
+the patched DuckLake extension the images already ship (see *Option B* near the end). One of them
+must be chosen before implementation starts.
 
 A batch sent with a producer id and a producer batch id is registered in DuckLake at most once,
 across server restarts and across several server instances behind a load balancer, within a
 deduplication window (`retention`, 30 days by default). A batch whose id is not greater than the
 last one committed for its producer is rejected, and that check commits atomically with the batch's
-files. No change to the DuckLake extension is needed.
+files. Under option A, no change to the DuckLake extension is needed.
 
 ## Problem
 
@@ -31,10 +34,14 @@ transaction.
 | Alternative | Why not |
 |---|---|
 | A guard table in DuckLake, updated in the same transaction | Every update is a delete and an insert. Concurrent commits that update the same DuckLake table conflict, so ingestion retries constantly. |
-| A `ducklake_set_commit_condition` function in the DuckLake extension | Works, and would check the condition inside the commit loop, but needs a fork of the extension (about 500 lines including tests). The fork already carries patches, and the commit loop it touches changes in most upstream releases. Worth proposing upstream; not worth carrying. |
+| A `ducklake_set_commit_condition` function in the DuckLake extension | Not rejected: described as *Option B* below, to be weighed against option A before implementation. |
 | Single writer per queue, no lock | A writer that lost its lease but is still running can commit a duplicate during a handover. Preventing that needs a fencing token, which is a compare-and-set again. The advisory lock below has the same weakness, and *The lock is not a fence* explains how recovery covers it. |
 | Removing duplicates when reading or compacting | Hides duplicates instead of preventing them, and every query or compaction pays for it. |
 | Updating the sequence table before the DuckLake commit | If the commit then fails, the batch is recorded as done but was never registered. The client's resend is rejected and the data is lost. |
+
+The sections from *Model and its limits* to *To verify before implementing* describe option A.
+*Model and its limits*, *Responses*, *In-memory check*, *Client* and the per-batch handling in
+*Two checks, and what is excluded* apply to option B as well.
 
 ## Model and its limits
 
@@ -505,6 +512,152 @@ The snapshot id written to `producer_sequence.snapshot_id` is looked up by token
 not taken from `ducklake_last_committed_snapshot`, which is per catalog rather than per connection
 and so can report another queue's commit.
 
+## Option B: commit condition in the patched DuckLake extension
+
+To be weighed against option A before implementation.
+
+### Why it is worth reconsidering
+
+Option A grew large mainly because its Postgres advisory lock is not a fence: the lock and the
+DuckLake commit live on different connections, so a lost lock needs the pending table, the commit
+deadline, the recovery sweep and the limit on snapshot expiry. A condition checked **inside
+DuckLake's own commit**, in the same metadata transaction that inserts the snapshot, is a fence by
+construction, and none of that machinery is needed.
+
+The usual objection, maintaining a fork of the extension, mostly does not apply here. Every image
+that loads DuckLake (runtime, otel-collector, compactor) already bakes in a patched build,
+`v1.5.6-dazzleduck.5`, built from `dazzleduck-web/ducklake` branch `backport/v1.5.6-dazzleduck`; see
+`dazzleduck-sql-ducklake-compactor/DUCKLAKE_PATCH.md`. Option B adds one more patch to a patch set
+that is already built, published, pinned and rebased on every `duckdb.version` change.
+
+### API
+
+Two table functions, modelled on `ducklake_set_commit_message`:
+
+```sql
+-- per producer in the bucket, before COMMIT; held in memory on the transaction
+CALL ducklake_set_commit_condition('lake', 'QUEUE/PRODUCER', 42);
+CALL ducklake_add_data_files('lake', 'logs', 's3://bucket/f1.parquet', ...);
+COMMIT;   -- fails, without retrying, if the stored value for any key is at or above its proposed one
+
+-- read the stored values (pre-write check, startup, sequence endpoint)
+SELECT * FROM ducklake_commit_guard('lake', key => 'QUEUE/PRODUCER');
+-- guard_key VARCHAR, guard_value BIGINT, snapshot_id BIGINT, updated_at TIMESTAMPTZ
+```
+
+| Parameter | Type | Meaning |
+|---|---|---|
+| `catalog` | `VARCHAR` | The DuckLake catalog the condition applies to |
+| `guard_key` | `VARCHAR` | The row in the guard table; here `queue/producer_id` |
+| `guard_value` | `BIGINT` | The proposed value: the producer's highest batch id in the bucket |
+
+The commit fails if any stored value is at or above its proposed value. Because the per-batch
+check before the write and the classification in *Two checks, and what is excluded* still run,
+the condition is the final fence, not the first line of checking.
+
+The guard rows live in a table of the metadata database, outside the DuckLake specification:
+
+```sql
+CREATE TABLE dd_commit_guard (
+    guard_key    VARCHAR PRIMARY KEY,
+    guard_value  BIGINT,
+    snapshot_id  BIGINT,
+    updated_at   TIMESTAMPTZ
+);
+```
+
+### How it works in the extension
+
+The commit loop is `DuckLakeTransactionState::Commit` (`src/storage/ducklake_transaction_state.cpp`,
+about line 1846 on `backport/v1.5.6-dazzleduck`). Each attempt computes the next snapshot id, then
+builds one SQL batch (`InsertSnapshotSql` plus the changes plus `WriteSnapshotChanges`) and runs it
+in a single metadata transaction. Every commit inserts its snapshot into `ducklake_snapshot`, whose
+`snapshot_id` is the primary key, so two commits that start from the same snapshot collide and the
+loser retries from the new one. That collision serializes all commits to a catalog today.
+
+The patch adds, in each attempt including the first:
+
+1. **Check**, inside the window where `can_retry` is false (the same window that holds
+   `CheckForConflicts`, so an error raised there is final and never retried): read the guard rows
+   for the transaction's keys in the metadata transaction, and fail with an error naming each
+   failing key, its stored value and its proposed value.
+2. **Write**: append a `DELETE` and an `INSERT` of the guard rows, with `{SNAPSHOT_ID}`, to the
+   commit batch, so they commit atomically with the snapshot. Plain `DELETE` and `INSERT` avoid
+   `ON CONFLICT`, which DuckLake's metadata SQL does not use anywhere and whose dialect differs
+   between backends.
+
+If a competing commit lands between the check and the snapshot insert, the insert hits the primary
+key, the attempt retries, and the check runs again against the new state. A stale value therefore
+never commits, and the guard row and the files are registered or not together.
+
+The patch also makes a transaction whose only change is a condition count as a change, clears the
+conditions on rollback, and creates `dd_commit_guard` on first use (`CREATE TABLE IF NOT EXISTS`).
+The server-side commit paths present on the branch (`ducklake_server_side_commit.cpp`,
+`ducklake_staged_commit.cpp`) skip this loop; phase 1 rejects `ducklake_set_commit_condition` on a
+catalog that uses them.
+
+### What option B removes from option A
+
+| Option A part | Under option B |
+|---|---|
+| Advisory lock, connection `L`, lock timeout, lock key and its escaping | Not needed: the snapshot primary key serializes commits |
+| `producer_sequence_pending`, token in `commit_extra_info` | Not needed: the guard row commits with the snapshot |
+| Recovery, the sweep, `commit_deadline`, unresolved and unknowable rows | Not needed: there is no gap between the commit and the record |
+| *The lock is not a fence* | Does not arise |
+| Compactor limit on snapshot expiry | Not needed |
+| A DuckLake commit with an unknown outcome | The guard row is the answer: the resend is answered 409 if the commit landed, and commits otherwise |
+| Lock and pending-row resolution in the sequence endpoint | A plain read of `ducklake_commit_guard` |
+| Postgres-only restriction | Works with any metadata backend the client-side commit loop supports |
+
+What stays the same: rule 3 and the response contract, `BatchAlreadyCommitted` and
+`OutOfSequenceBatch`, the check before the write (reading `ducklake_commit_guard`), the per-batch
+classification and server-side resubmission, the in-memory records, the client changes, retention
+(a cleanup function deletes guard rows older than `retention`) and the sequence endpoint.
+
+### Costs and risks
+
+- **Patch maintenance.** About 250 lines of C++ in the extension plus about 250 lines of tests. The
+  commit loop is also where other carried patches work (conflict checks), and it changes in most
+  upstream releases, so each `duckdb.version` bump may need a conflict resolved in it. Keeping the
+  hook to one call in the loop, with the logic in its own file, keeps that small.
+- **Every writer must run the patched build.** A stock DuckLake writer ignores conditions. This is
+  already a requirement of the existing patch set for the runtime, otel-collector and compactor.
+  Stock readers are unaffected: they ignore `dd_commit_guard`.
+- **A table outside the DuckLake specification** in the metadata database. The `dd_` prefix avoids
+  a clash with tables upstream might add.
+- **Upstream.** "Commit preconditions" for exactly-once sinks is a general need (Iceberg's Flink
+  sink records its checkpoint id in snapshot properties for the same reason). A small upstream pull
+  request may be accepted, which would remove the patch.
+
+### To verify for option B
+
+1. On Postgres metadata, under `READ COMMITTED`, two connections committing the same key from the
+   same snapshot: the second fails on the snapshot primary key and retries, rather than blocking
+   and then succeeding.
+2. The guard read in step 1 sees the latest committed guard rows within the attempt's metadata
+   transaction, on Postgres, SQLite and DuckDB-file metadata.
+3. When a condition fails, DuckLake's cleanup of a failed commit (`CleanupFiles`) does not delete the
+   files passed to `ducklake_add_data_files`; dazzleduck deletes them itself, as for
+   `FilesNotRegisteredException`.
+4. Whether any deployment uses a server-side commit path, which phase 1 does not support.
+
+### Comparison
+
+| | Option A (no extension change) | Option B (extension patch) |
+|---|---|---|
+| Duplicate prevention | Yes, with a commit deadline after a lost lock | Yes, fenced by the snapshot primary key |
+| Extension change | None | One more patch in the existing patch set |
+| Java production code | About 750 lines | About 400 lines |
+| C++ code | None | About 250 lines |
+| Tests | About 500 lines | About 300 Java + 250 C++ |
+| Moving parts | Lock, pending table, sweep, deadline, expiry limit | Guard table and two functions |
+| Metadata backends | Postgres only | Any using the client-side commit loop |
+| Ongoing cost | None outside this repository | Rebasing the patch on each DuckDB bump |
+
+Because the images already carry a patched DuckLake, option B's main cost, maintaining a fork, is
+largely sunk, and option B is smaller and strictly stronger. Option A remains the choice if the
+patch set should shrink rather than grow, or if a deployment must run the stock extension.
+
 ## Open questions
 
 1. Should the sequence tables live in the DuckLake metadata database (no new connection settings)
@@ -512,8 +665,12 @@ and so can report another queue's commit.
 2. Is sequencing needed for SQLite or DuckDB-file metadata, with a JVM lock?
 3. Should the server refuse a second in-flight batch with a different id from the same producer on
    one instance, to catch clients that break rule 3 early?
+4. Option A or option B? To be decided before implementation, after the checks under *To verify
+   for option B*.
 
 ## Estimate
+
+Option A. For option B, see its *Comparison*.
 
 | Part | Lines |
 |---|---|
