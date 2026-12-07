@@ -16,8 +16,9 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 
 /**
  * The {@link SqlAuthorizer} constants and the implementations' {@code INSTANCE} fields must be set,
- * each to an authorizer of the right class, whichever class the JVM initializes first. Each case loads the authorization classes afresh, so
- * the first class touched is the one under test, not whichever an earlier test happened to load.
+ * each to an authorizer of the right class, whichever class the JVM initializes first. Each case
+ * loads the authorization classes afresh, so the first class touched is the one under test, not
+ * whichever an earlier test happened to load.
  */
 class SqlAuthorizerInitOrderTest {
 
