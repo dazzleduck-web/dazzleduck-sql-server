@@ -5,11 +5,11 @@ import io.dazzleduck.sql.commons.authorization.UnauthorizedException;
 
 import java.util.Map;
 
-public class NOOPAuthorizer implements SqlAuthorizer {
+public class NOOPAuthorizer extends AbstractSqlAuthorizer {
 
     public static final SqlAuthorizer INSTANCE = new NOOPAuthorizer();
 
-    NOOPAuthorizer() {
+    private NOOPAuthorizer() {
 
     }
     @Override
