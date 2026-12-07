@@ -15,9 +15,9 @@ public class SelectOnlyAuthorizer implements SqlAuthorizer {
     public static final String UNSUPPORTED_QUERY_TYPE_MESSAGE =
             "This query type is not supported. Only SELECT, EXPLAIN, and EXPLAIN ANALYZE queries are allowed.";
 
-    public static SqlAuthorizer INSTANCE = new SelectOnlyAuthorizer();
+    public static final SqlAuthorizer INSTANCE = new SelectOnlyAuthorizer();
 
-    private SelectOnlyAuthorizer() {
+    SelectOnlyAuthorizer() {
     }
 
     @Override

@@ -7,8 +7,9 @@ import java.util.Map;
 
 public class NOOPAuthorizer implements SqlAuthorizer {
 
-    public static SqlAuthorizer INSTANCE = new NOOPAuthorizer();
-    private NOOPAuthorizer() {
+    public static final SqlAuthorizer INSTANCE = new NOOPAuthorizer();
+
+    NOOPAuthorizer() {
 
     }
     @Override

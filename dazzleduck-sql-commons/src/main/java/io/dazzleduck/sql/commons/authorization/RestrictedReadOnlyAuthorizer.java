@@ -28,7 +28,7 @@ public class RestrictedReadOnlyAuthorizer implements SqlAuthorizer {
 
     public static final SqlAuthorizer INSTANCE = new RestrictedReadOnlyAuthorizer();
 
-    private RestrictedReadOnlyAuthorizer() {}
+    RestrictedReadOnlyAuthorizer() {}
 
     @Override
     public JsonNode authorize(String user, String database, String schema, JsonNode query,
