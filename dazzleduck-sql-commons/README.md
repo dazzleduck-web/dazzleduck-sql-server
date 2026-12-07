@@ -78,6 +78,11 @@ Known limitation: does not work with CTEs.
 | `RESTRICTED_DATASOURCE_AUTHORIZER` | `RESTRICTED` | Scopes SELECT to one table/path/function from the `x-dd-access` JWT claim (exactly one entry) or legacy claims; injects the row filter into the WHERE clause |
 | `RESTRICT_READ_ONLY_AUTHORIZER` | `RESTRICT_READ_ONLY` | SELECT on any table; injects per-table filters as CTEs; rejects table functions and multi-statement queries; unlisted tables get a `false` filter |
 
+The four extend `AbstractSqlAuthorizer`, which holds the paged `authorize(..., limit, offset)`.
+`SqlAuthorizer` must declare no default methods: one would make initializing an implementation
+initialize the interface first, whose constants are the implementations, and two threads doing so
+for the first time at once would deadlock (`SqlAuthorizerInitOrderTest` checks this).
+
 `RedirectAuthorizer` resolves grants from an external endpoint when the JWT carries
 `x-dd-token-type: redirect` and `x-dd-redirect_url`, with a five-minute response cache.
 
