@@ -1,0 +1,921 @@
+[
+  {
+    "config": "A_spec",
+    "comment": "A: the spec indexes only (in base); nothing added.",
+    "reads": [
+      {
+        "statement": "merge.candidates",
+        "case": "big/minor",
+        "ms": 126.23,
+        "buffers": 23445,
+        "rows": 400664,
+        "plan": "data_file:Seq"
+      },
+      {
+        "statement": "merge.file_list",
+        "case": "big/minor",
+        "ms": 99.01,
+        "buffers": 23445,
+        "rows": 400664,
+        "plan": "data_file:Seq"
+      },
+      {
+        "statement": "merge.candidates",
+        "case": "big/mega",
+        "ms": 60.94,
+        "buffers": 23445,
+        "rows": 176043,
+        "plan": "data_file:Seq"
+      },
+      {
+        "statement": "merge.file_list",
+        "case": "big/mega",
+        "ms": 77.02,
+        "buffers": 23445,
+        "rows": 176043,
+        "plan": "data_file:Seq"
+      },
+      {
+        "statement": "merge.partition_values_by_table",
+        "case": "big",
+        "ms": 110.64,
+        "buffers": 14827,
+        "rows": 1773306,
+        "plan": "file_partition_value:Seq"
+      },
+      {
+        "statement": "merge.delete_files",
+        "case": "big",
+        "ms": 0.6,
+        "buffers": 213,
+        "rows": 8751,
+        "plan": "delete_file:Seq"
+      },
+      {
+        "statement": "merge.delete_file_list",
+        "case": "big",
+        "ms": 0.76,
+        "buffers": 213,
+        "rows": 8751,
+        "plan": "delete_file:Seq"
+      },
+      {
+        "statement": "query.file_list",
+        "case": "big",
+        "ms": 109.61,
+        "buffers": 23445,
+        "rows": 878653,
+        "plan": "data_file:Seq"
+      },
+      {
+        "statement": "merge.candidates",
+        "case": "small/minor",
+        "ms": 11.02,
+        "buffers": 4518,
+        "rows": 2237,
+        "plan": "data_file:Index(ducklake_data_file_table_id_begin_snapshot_idx)"
+      },
+      {
+        "statement": "merge.file_list",
+        "case": "small/minor",
+        "ms": 11.14,
+        "buffers": 4518,
+        "rows": 2237,
+        "plan": "data_file:Index(ducklake_data_file_table_id_begin_snapshot_idx)"
+      },
+      {
+        "statement": "merge.candidates",
+        "case": "small/mega",
+        "ms": 11.18,
+        "buffers": 4518,
+        "rows": 1012,
+        "plan": "data_file:Index(ducklake_data_file_table_id_begin_snapshot_idx)"
+      },
+      {
+        "statement": "merge.file_list",
+        "case": "small/mega",
+        "ms": 10.89,
+        "buffers": 4518,
+        "rows": 1012,
+        "plan": "data_file:Index(ducklake_data_file_table_id_begin_snapshot_idx)"
+      },
+      {
+        "statement": "merge.partition_values_by_table",
+        "case": "small",
+        "ms": 43.21,
+        "buffers": 14827,
+        "rows": 9868,
+        "plan": "file_partition_value:Seq"
+      },
+      {
+        "statement": "merge.delete_files",
+        "case": "small",
+        "ms": 0.17,
+        "buffers": 45,
+        "rows": 47,
+        "plan": "delete_file:Index(ducklake_delete_file_table_id_begin_snapshot_idx)"
+      },
+      {
+        "statement": "merge.delete_file_list",
+        "case": "small",
+        "ms": 0.19,
+        "buffers": 45,
+        "rows": 47,
+        "plan": "delete_file:Index(ducklake_delete_file_table_id_begin_snapshot_idx)"
+      },
+      {
+        "statement": "query.file_list",
+        "case": "small",
+        "ms": 8.78,
+        "buffers": 4489,
+        "rows": 4934,
+        "plan": "data_file:Index(ducklake_data_file_table_id_begin_snapshot_idx)"
+      },
+      {
+        "statement": "merge.partition_values_all",
+        "case": "all",
+        "ms": 94.18,
+        "buffers": 14827,
+        "rows": 1969464,
+        "plan": "file_partition_value:Seq"
+      },
+      {
+        "statement": "discovery",
+        "case": "minor",
+        "ms": 2042.35,
+        "buffers": 129427,
+        "rows": 21,
+        "plan": "data_file:Bitmap(ducklake_data_file_table_id_begin_snapshot_idx); delete_file:Seq; file_partition_value:Seq"
+      },
+      {
+        "statement": "discovery",
+        "case": "major",
+        "ms": 1544.31,
+        "buffers": 129427,
+        "rows": 21,
+        "plan": "data_file:Bitmap(ducklake_data_file_table_id_begin_snapshot_idx); delete_file:Seq; file_partition_value:Seq"
+      },
+      {
+        "statement": "discovery",
+        "case": "mega",
+        "ms": 1037.4,
+        "buffers": 129427,
+        "rows": 21,
+        "plan": "data_file:Bitmap(ducklake_data_file_table_id_begin_snapshot_idx); delete_file:Seq; file_partition_value:Seq"
+      }
+    ],
+    "writes": {
+      "tps": 87.585723,
+      "ingest_commit_tps": 65.241071,
+      "ingest_commit_ms": 5.555,
+      "merge_commit_tps": 22.245047,
+      "merge_commit_ms": 163.134,
+      "wal_bytes_per_txn": 18656
+    },
+    "index_bytes": {
+      "ducklake_data_file_pkey": "22716416",
+      "ducklake_data_file_table_id_begin_snapshot_idx": "10027008",
+      "ducklake_delete_file_pkey": "245760",
+      "ducklake_delete_file_table_id_begin_snapshot_idx": "335872",
+      "ducklake_file_column_stats_data_file_id_idx": "58884096",
+      "ducklake_file_column_stats_table_id_column_id_idx": "35676160"
+    }
+  },
+  {
+    "config": "B_partial",
+    "comment": "B: live files by size (partial, as first drafted) + partition values by table.",
+    "reads": [
+      {
+        "statement": "merge.candidates",
+        "case": "big/minor",
+        "ms": 83.65,
+        "buffers": 23445,
+        "rows": 400664,
+        "plan": "data_file:Seq"
+      },
+      {
+        "statement": "merge.file_list",
+        "case": "big/minor",
+        "ms": 81.31,
+        "buffers": 23445,
+        "rows": 400664,
+        "plan": "data_file:Seq"
+      },
+      {
+        "statement": "merge.candidates",
+        "case": "big/mega",
+        "ms": 72.54,
+        "buffers": 23445,
+        "rows": 176043,
+        "plan": "data_file:Seq"
+      },
+      {
+        "statement": "merge.file_list",
+        "case": "big/mega",
+        "ms": 79.98,
+        "buffers": 23445,
+        "rows": 176043,
+        "plan": "data_file:Seq"
+      },
+      {
+        "statement": "merge.partition_values_by_table",
+        "case": "big",
+        "ms": 177.72,
+        "buffers": 14827,
+        "rows": 1773306,
+        "plan": "file_partition_value:Seq"
+      },
+      {
+        "statement": "merge.delete_files",
+        "case": "big",
+        "ms": 0.88,
+        "buffers": 213,
+        "rows": 8751,
+        "plan": "delete_file:Seq"
+      },
+      {
+        "statement": "merge.delete_file_list",
+        "case": "big",
+        "ms": 0.85,
+        "buffers": 213,
+        "rows": 8751,
+        "plan": "delete_file:Seq"
+      },
+      {
+        "statement": "query.file_list",
+        "case": "big",
+        "ms": 98.43,
+        "buffers": 23445,
+        "rows": 878653,
+        "plan": "data_file:Seq"
+      },
+      {
+        "statement": "merge.candidates",
+        "case": "small/minor",
+        "ms": 9.24,
+        "buffers": 4518,
+        "rows": 2237,
+        "plan": "data_file:Index(ducklake_data_file_table_id_begin_snapshot_idx)"
+      },
+      {
+        "statement": "merge.file_list",
+        "case": "small/minor",
+        "ms": 7.71,
+        "buffers": 4518,
+        "rows": 2237,
+        "plan": "data_file:Index(ducklake_data_file_table_id_begin_snapshot_idx)"
+      },
+      {
+        "statement": "merge.candidates",
+        "case": "small/mega",
+        "ms": 6.69,
+        "buffers": 4518,
+        "rows": 1012,
+        "plan": "data_file:Index(ducklake_data_file_table_id_begin_snapshot_idx)"
+      },
+      {
+        "statement": "merge.file_list",
+        "case": "small/mega",
+        "ms": 6.98,
+        "buffers": 4518,
+        "rows": 1012,
+        "plan": "data_file:Index(ducklake_data_file_table_id_begin_snapshot_idx)"
+      },
+      {
+        "statement": "merge.partition_values_by_table",
+        "case": "small",
+        "ms": 8.21,
+        "buffers": 7240,
+        "rows": 9868,
+        "plan": "file_partition_value:Index(ducklake_file_partition_value_table_id_idx)"
+      },
+      {
+        "statement": "merge.delete_files",
+        "case": "small",
+        "ms": 0.11,
+        "buffers": 45,
+        "rows": 47,
+        "plan": "delete_file:Index(ducklake_delete_file_table_id_begin_snapshot_idx)"
+      },
+      {
+        "statement": "merge.delete_file_list",
+        "case": "small",
+        "ms": 0.12,
+        "buffers": 45,
+        "rows": 47,
+        "plan": "delete_file:Index(ducklake_delete_file_table_id_begin_snapshot_idx)"
+      },
+      {
+        "statement": "query.file_list",
+        "case": "small",
+        "ms": 7.24,
+        "buffers": 4489,
+        "rows": 4934,
+        "plan": "data_file:Index(ducklake_data_file_table_id_begin_snapshot_idx)"
+      },
+      {
+        "statement": "merge.partition_values_all",
+        "case": "all",
+        "ms": 103.49,
+        "buffers": 14827,
+        "rows": 1969464,
+        "plan": "file_partition_value:Seq"
+      },
+      {
+        "statement": "discovery",
+        "case": "minor",
+        "ms": 2143.4,
+        "buffers": 81838,
+        "rows": 21,
+        "plan": "data_file:Bitmap(ducklake_data_file_table_id_file_size_bytes_idx); delete_file:Seq; file_partition_value:Seq"
+      },
+      {
+        "statement": "discovery",
+        "case": "major",
+        "ms": 1396.25,
+        "buffers": 72239,
+        "rows": 21,
+        "plan": "data_file:Bitmap(ducklake_data_file_table_id_file_size_bytes_idx); delete_file:Seq; file_partition_value:Seq"
+      },
+      {
+        "statement": "discovery",
+        "case": "mega",
+        "ms": 861.12,
+        "buffers": 58587,
+        "rows": 21,
+        "plan": "data_file:Bitmap(ducklake_data_file_table_id_file_size_bytes_idx); delete_file:Seq; file_partition_value:Seq"
+      }
+    ],
+    "writes": {
+      "tps": 97.20009,
+      "ingest_commit_tps": 72.900067,
+      "ingest_commit_ms": 4.947,
+      "merge_commit_tps": 24.300022,
+      "merge_commit_ms": 149.47,
+      "wal_bytes_per_txn": 18912
+    },
+    "index_bytes": {
+      "ducklake_data_file_pkey": "22716416",
+      "ducklake_data_file_table_id_begin_snapshot_idx": "10027008",
+      "ducklake_data_file_table_id_file_size_bytes_idx": "27877376",
+      "ducklake_delete_file_pkey": "245760",
+      "ducklake_delete_file_table_id_begin_snapshot_idx": "335872",
+      "ducklake_file_column_stats_data_file_id_idx": "58884096",
+      "ducklake_file_column_stats_table_id_column_id_idx": "35676160",
+      "ducklake_file_partition_value_table_id_idx": "13680640"
+    }
+  },
+  {
+    "config": "C_size_pvtable",
+    "comment": "C: files by size (not partial) + partition values by table.",
+    "reads": [
+      {
+        "statement": "merge.candidates",
+        "case": "big/minor",
+        "ms": 104.08,
+        "buffers": 23445,
+        "rows": 400664,
+        "plan": "data_file:Seq"
+      },
+      {
+        "statement": "merge.file_list",
+        "case": "big/minor",
+        "ms": 82.0,
+        "buffers": 23445,
+        "rows": 400664,
+        "plan": "data_file:Seq"
+      },
+      {
+        "statement": "merge.candidates",
+        "case": "big/mega",
+        "ms": 47.35,
+        "buffers": 23926,
+        "rows": 176043,
+        "plan": "data_file:Bitmap(ducklake_data_file_table_id_file_size_bytes_idx)"
+      },
+      {
+        "statement": "merge.file_list",
+        "case": "big/mega",
+        "ms": 58.06,
+        "buffers": 23926,
+        "rows": 176043,
+        "plan": "data_file:Bitmap(ducklake_data_file_table_id_file_size_bytes_idx)"
+      },
+      {
+        "statement": "merge.partition_values_by_table",
+        "case": "big",
+        "ms": 166.43,
+        "buffers": 14827,
+        "rows": 1773306,
+        "plan": "file_partition_value:Seq"
+      },
+      {
+        "statement": "merge.delete_files",
+        "case": "big",
+        "ms": 0.91,
+        "buffers": 213,
+        "rows": 8751,
+        "plan": "delete_file:Seq"
+      },
+      {
+        "statement": "merge.delete_file_list",
+        "case": "big",
+        "ms": 1.15,
+        "buffers": 213,
+        "rows": 8751,
+        "plan": "delete_file:Seq"
+      },
+      {
+        "statement": "query.file_list",
+        "case": "big",
+        "ms": 85.42,
+        "buffers": 23445,
+        "rows": 878653,
+        "plan": "data_file:Seq"
+      },
+      {
+        "statement": "merge.candidates",
+        "case": "small/minor",
+        "ms": 4.77,
+        "buffers": 2248,
+        "rows": 2237,
+        "plan": "data_file:Index(ducklake_data_file_table_id_file_size_bytes_idx)"
+      },
+      {
+        "statement": "merge.file_list",
+        "case": "small/minor",
+        "ms": 5.49,
+        "buffers": 2248,
+        "rows": 2237,
+        "plan": "data_file:Index(ducklake_data_file_table_id_file_size_bytes_idx)"
+      },
+      {
+        "statement": "merge.candidates",
+        "case": "small/mega",
+        "ms": 2.32,
+        "buffers": 1019,
+        "rows": 1012,
+        "plan": "data_file:Index(ducklake_data_file_table_id_file_size_bytes_idx)"
+      },
+      {
+        "statement": "merge.file_list",
+        "case": "small/mega",
+        "ms": 2.44,
+        "buffers": 1019,
+        "rows": 1012,
+        "plan": "data_file:Index(ducklake_data_file_table_id_file_size_bytes_idx)"
+      },
+      {
+        "statement": "merge.partition_values_by_table",
+        "case": "small",
+        "ms": 8.0,
+        "buffers": 7240,
+        "rows": 9868,
+        "plan": "file_partition_value:Index(ducklake_file_partition_value_table_id_idx)"
+      },
+      {
+        "statement": "merge.delete_files",
+        "case": "small",
+        "ms": 0.1,
+        "buffers": 45,
+        "rows": 47,
+        "plan": "delete_file:Index(ducklake_delete_file_table_id_begin_snapshot_idx)"
+      },
+      {
+        "statement": "merge.delete_file_list",
+        "case": "small",
+        "ms": 0.1,
+        "buffers": 45,
+        "rows": 47,
+        "plan": "delete_file:Index(ducklake_delete_file_table_id_begin_snapshot_idx)"
+      },
+      {
+        "statement": "query.file_list",
+        "case": "small",
+        "ms": 6.39,
+        "buffers": 4489,
+        "rows": 4934,
+        "plan": "data_file:Index(ducklake_data_file_table_id_begin_snapshot_idx)"
+      },
+      {
+        "statement": "merge.partition_values_all",
+        "case": "all",
+        "ms": 87.44,
+        "buffers": 14827,
+        "rows": 1969464,
+        "plan": "file_partition_value:Seq"
+      },
+      {
+        "statement": "discovery",
+        "case": "minor",
+        "ms": 1508.85,
+        "buffers": 83046,
+        "rows": 21,
+        "plan": "data_file:Bitmap(ducklake_data_file_table_id_file_size_bytes_idx); delete_file:Seq; file_partition_value:Seq"
+      },
+      {
+        "statement": "discovery",
+        "case": "major",
+        "ms": 821.57,
+        "buffers": 73269,
+        "rows": 21,
+        "plan": "data_file:Bitmap(ducklake_data_file_table_id_file_size_bytes_idx); delete_file:Seq; file_partition_value:Seq"
+      },
+      {
+        "statement": "discovery",
+        "case": "mega",
+        "ms": 909.85,
+        "buffers": 59163,
+        "rows": 21,
+        "plan": "data_file:Bitmap(ducklake_data_file_table_id_file_size_bytes_idx); delete_file:Seq; file_partition_value:Seq"
+      }
+    ],
+    "writes": {
+      "tps": 76.946661,
+      "ingest_commit_tps": 57.494226,
+      "ingest_commit_ms": 6.984,
+      "merge_commit_tps": 19.419239,
+      "merge_commit_ms": 184.684,
+      "wal_bytes_per_txn": 19436
+    },
+    "index_bytes": {
+      "ducklake_data_file_pkey": "22716416",
+      "ducklake_data_file_table_id_begin_snapshot_idx": "10027008",
+      "ducklake_data_file_table_id_file_size_bytes_idx": "28704768",
+      "ducklake_delete_file_pkey": "245760",
+      "ducklake_delete_file_table_id_begin_snapshot_idx": "335872",
+      "ducklake_file_column_stats_data_file_id_idx": "58884096",
+      "ducklake_file_column_stats_table_id_column_id_idx": "35676160",
+      "ducklake_file_partition_value_table_id_idx": "13680640"
+    }
+  },
+  {
+    "config": "D_size_pvtablefile",
+    "comment": "D: files by size + partition values by (table, file): one index; skip scan serves the deletes on PG 18.",
+    "reads": [
+      {
+        "statement": "merge.candidates",
+        "case": "big/minor",
+        "ms": 95.69,
+        "buffers": 23445,
+        "rows": 400664,
+        "plan": "data_file:Seq"
+      },
+      {
+        "statement": "merge.file_list",
+        "case": "big/minor",
+        "ms": 93.86,
+        "buffers": 23445,
+        "rows": 400664,
+        "plan": "data_file:Seq"
+      },
+      {
+        "statement": "merge.candidates",
+        "case": "big/mega",
+        "ms": 75.4,
+        "buffers": 23926,
+        "rows": 176043,
+        "plan": "data_file:Bitmap(ducklake_data_file_table_id_file_size_bytes_idx)"
+      },
+      {
+        "statement": "merge.file_list",
+        "case": "big/mega",
+        "ms": 59.98,
+        "buffers": 23926,
+        "rows": 176043,
+        "plan": "data_file:Bitmap(ducklake_data_file_table_id_file_size_bytes_idx)"
+      },
+      {
+        "statement": "merge.partition_values_by_table",
+        "case": "big",
+        "ms": 155.95,
+        "buffers": 14827,
+        "rows": 1773306,
+        "plan": "file_partition_value:Seq"
+      },
+      {
+        "statement": "merge.delete_files",
+        "case": "big",
+        "ms": 0.87,
+        "buffers": 213,
+        "rows": 8751,
+        "plan": "delete_file:Seq"
+      },
+      {
+        "statement": "merge.delete_file_list",
+        "case": "big",
+        "ms": 1.0,
+        "buffers": 213,
+        "rows": 8751,
+        "plan": "delete_file:Seq"
+      },
+      {
+        "statement": "query.file_list",
+        "case": "big",
+        "ms": 134.35,
+        "buffers": 23445,
+        "rows": 878653,
+        "plan": "data_file:Seq"
+      },
+      {
+        "statement": "merge.candidates",
+        "case": "small/minor",
+        "ms": 5.81,
+        "buffers": 2248,
+        "rows": 2237,
+        "plan": "data_file:Index(ducklake_data_file_table_id_file_size_bytes_idx)"
+      },
+      {
+        "statement": "merge.file_list",
+        "case": "small/minor",
+        "ms": 7.35,
+        "buffers": 2248,
+        "rows": 2237,
+        "plan": "data_file:Index(ducklake_data_file_table_id_file_size_bytes_idx)"
+      },
+      {
+        "statement": "merge.candidates",
+        "case": "small/mega",
+        "ms": 4.19,
+        "buffers": 1019,
+        "rows": 1012,
+        "plan": "data_file:Index(ducklake_data_file_table_id_file_size_bytes_idx)"
+      },
+      {
+        "statement": "merge.file_list",
+        "case": "small/mega",
+        "ms": 4.11,
+        "buffers": 1019,
+        "rows": 1012,
+        "plan": "data_file:Index(ducklake_data_file_table_id_file_size_bytes_idx)"
+      },
+      {
+        "statement": "merge.partition_values_by_table",
+        "case": "small",
+        "ms": 17.66,
+        "buffers": 7262,
+        "rows": 9868,
+        "plan": "file_partition_value:Bitmap(ducklake_file_partition_value_table_id_data_file_id_idx)"
+      },
+      {
+        "statement": "merge.delete_files",
+        "case": "small",
+        "ms": 0.17,
+        "buffers": 45,
+        "rows": 47,
+        "plan": "delete_file:Index(ducklake_delete_file_table_id_begin_snapshot_idx)"
+      },
+      {
+        "statement": "merge.delete_file_list",
+        "case": "small",
+        "ms": 0.18,
+        "buffers": 45,
+        "rows": 47,
+        "plan": "delete_file:Index(ducklake_delete_file_table_id_begin_snapshot_idx)"
+      },
+      {
+        "statement": "query.file_list",
+        "case": "small",
+        "ms": 10.78,
+        "buffers": 4489,
+        "rows": 4934,
+        "plan": "data_file:Index(ducklake_data_file_table_id_begin_snapshot_idx)"
+      },
+      {
+        "statement": "merge.partition_values_all",
+        "case": "all",
+        "ms": 138.12,
+        "buffers": 14827,
+        "rows": 1969464,
+        "plan": "file_partition_value:Seq"
+      },
+      {
+        "statement": "discovery",
+        "case": "minor",
+        "ms": 2259.72,
+        "buffers": 83046,
+        "rows": 21,
+        "plan": "data_file:Bitmap(ducklake_data_file_table_id_file_size_bytes_idx); delete_file:Seq; file_partition_value:Seq"
+      },
+      {
+        "statement": "discovery",
+        "case": "major",
+        "ms": 1442.1,
+        "buffers": 73269,
+        "rows": 21,
+        "plan": "data_file:Bitmap(ducklake_data_file_table_id_file_size_bytes_idx); delete_file:Seq; file_partition_value:Seq"
+      },
+      {
+        "statement": "discovery",
+        "case": "mega",
+        "ms": 950.92,
+        "buffers": 59163,
+        "rows": 21,
+        "plan": "data_file:Bitmap(ducklake_data_file_table_id_file_size_bytes_idx); delete_file:Seq; file_partition_value:Seq"
+      }
+    ],
+    "writes": {
+      "tps": 687.297937,
+      "ingest_commit_tps": 514.015265,
+      "ingest_commit_ms": 4.567,
+      "merge_commit_tps": 172.616072,
+      "merge_commit_ms": 9.543,
+      "wal_bytes_per_txn": 16080
+    },
+    "index_bytes": {
+      "ducklake_data_file_pkey": "22716416",
+      "ducklake_data_file_table_id_begin_snapshot_idx": "10027008",
+      "ducklake_data_file_table_id_file_size_bytes_idx": "28704768",
+      "ducklake_delete_file_pkey": "245760",
+      "ducklake_delete_file_table_id_begin_snapshot_idx": "335872",
+      "ducklake_file_column_stats_data_file_id_idx": "58884096",
+      "ducklake_file_column_stats_table_id_column_id_idx": "35676160",
+      "ducklake_file_partition_value_table_id_data_file_id_idx": "48865280"
+    }
+  },
+  {
+    "config": "E_size_pv2",
+    "comment": "E: files by size + partition values by table and, separately, by file.",
+    "reads": [
+      {
+        "statement": "merge.candidates",
+        "case": "big/minor",
+        "ms": 59.4,
+        "buffers": 23445,
+        "rows": 400664,
+        "plan": "data_file:Seq"
+      },
+      {
+        "statement": "merge.file_list",
+        "case": "big/minor",
+        "ms": 75.24,
+        "buffers": 23445,
+        "rows": 400664,
+        "plan": "data_file:Seq"
+      },
+      {
+        "statement": "merge.candidates",
+        "case": "big/mega",
+        "ms": 59.56,
+        "buffers": 23926,
+        "rows": 176043,
+        "plan": "data_file:Bitmap(ducklake_data_file_table_id_file_size_bytes_idx)"
+      },
+      {
+        "statement": "merge.file_list",
+        "case": "big/mega",
+        "ms": 48.96,
+        "buffers": 23926,
+        "rows": 176043,
+        "plan": "data_file:Bitmap(ducklake_data_file_table_id_file_size_bytes_idx)"
+      },
+      {
+        "statement": "merge.partition_values_by_table",
+        "case": "big",
+        "ms": 117.98,
+        "buffers": 14827,
+        "rows": 1773306,
+        "plan": "file_partition_value:Seq"
+      },
+      {
+        "statement": "merge.delete_files",
+        "case": "big",
+        "ms": 0.61,
+        "buffers": 213,
+        "rows": 8751,
+        "plan": "delete_file:Seq"
+      },
+      {
+        "statement": "merge.delete_file_list",
+        "case": "big",
+        "ms": 0.74,
+        "buffers": 213,
+        "rows": 8751,
+        "plan": "delete_file:Seq"
+      },
+      {
+        "statement": "query.file_list",
+        "case": "big",
+        "ms": 79.96,
+        "buffers": 23445,
+        "rows": 878653,
+        "plan": "data_file:Seq"
+      },
+      {
+        "statement": "merge.candidates",
+        "case": "small/minor",
+        "ms": 4.35,
+        "buffers": 2248,
+        "rows": 2237,
+        "plan": "data_file:Index(ducklake_data_file_table_id_file_size_bytes_idx)"
+      },
+      {
+        "statement": "merge.file_list",
+        "case": "small/minor",
+        "ms": 4.11,
+        "buffers": 2248,
+        "rows": 2237,
+        "plan": "data_file:Index(ducklake_data_file_table_id_file_size_bytes_idx)"
+      },
+      {
+        "statement": "merge.candidates",
+        "case": "small/mega",
+        "ms": 2.59,
+        "buffers": 1019,
+        "rows": 1012,
+        "plan": "data_file:Index(ducklake_data_file_table_id_file_size_bytes_idx)"
+      },
+      {
+        "statement": "merge.file_list",
+        "case": "small/mega",
+        "ms": 2.55,
+        "buffers": 1019,
+        "rows": 1012,
+        "plan": "data_file:Index(ducklake_data_file_table_id_file_size_bytes_idx)"
+      },
+      {
+        "statement": "merge.partition_values_by_table",
+        "case": "small",
+        "ms": 7.45,
+        "buffers": 7240,
+        "rows": 9868,
+        "plan": "file_partition_value:Index(ducklake_file_partition_value_table_id_idx)"
+      },
+      {
+        "statement": "merge.delete_files",
+        "case": "small",
+        "ms": 0.09,
+        "buffers": 45,
+        "rows": 47,
+        "plan": "delete_file:Index(ducklake_delete_file_table_id_begin_snapshot_idx)"
+      },
+      {
+        "statement": "merge.delete_file_list",
+        "case": "small",
+        "ms": 0.12,
+        "buffers": 45,
+        "rows": 47,
+        "plan": "delete_file:Index(ducklake_delete_file_table_id_begin_snapshot_idx)"
+      },
+      {
+        "statement": "query.file_list",
+        "case": "small",
+        "ms": 7.24,
+        "buffers": 4489,
+        "rows": 4934,
+        "plan": "data_file:Index(ducklake_data_file_table_id_begin_snapshot_idx)"
+      },
+      {
+        "statement": "merge.partition_values_all",
+        "case": "all",
+        "ms": 92.33,
+        "buffers": 14827,
+        "rows": 1969464,
+        "plan": "file_partition_value:Seq"
+      },
+      {
+        "statement": "discovery",
+        "case": "minor",
+        "ms": 1875.4,
+        "buffers": 83046,
+        "rows": 21,
+        "plan": "data_file:Bitmap(ducklake_data_file_table_id_file_size_bytes_idx); delete_file:Seq; file_partition_value:Seq"
+      },
+      {
+        "statement": "discovery",
+        "case": "major",
+        "ms": 1370.09,
+        "buffers": 73269,
+        "rows": 21,
+        "plan": "data_file:Bitmap(ducklake_data_file_table_id_file_size_bytes_idx); delete_file:Seq; file_partition_value:Seq"
+      },
+      {
+        "statement": "discovery",
+        "case": "mega",
+        "ms": 958.09,
+        "buffers": 59163,
+        "rows": 21,
+        "plan": "data_file:Bitmap(ducklake_data_file_table_id_file_size_bytes_idx); delete_file:Seq; file_partition_value:Seq"
+      }
+    ],
+    "writes": {
+      "tps": 625.991684,
+      "ingest_commit_tps": 467.83554,
+      "ingest_commit_ms": 4.978,
+      "merge_commit_tps": 157.256204,
+      "merge_commit_ms": 10.568,
+      "wal_bytes_per_txn": 16714
+    },
+    "index_bytes": {
+      "ducklake_data_file_pkey": "22716416",
+      "ducklake_data_file_table_id_begin_snapshot_idx": "10027008",
+      "ducklake_data_file_table_id_file_size_bytes_idx": "28704768",
+      "ducklake_delete_file_pkey": "245760",
+      "ducklake_delete_file_table_id_begin_snapshot_idx": "335872",
+      "ducklake_file_column_stats_data_file_id_idx": "58884096",
+      "ducklake_file_column_stats_table_id_column_id_idx": "35676160",
+      "ducklake_file_partition_value_data_file_id_idx": "39903232",
+      "ducklake_file_partition_value_table_id_idx": "13680640"
+    }
+  }
+]
