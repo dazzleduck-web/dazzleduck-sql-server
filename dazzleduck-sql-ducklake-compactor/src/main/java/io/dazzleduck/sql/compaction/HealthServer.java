@@ -22,6 +22,7 @@ public class HealthServer implements Closeable {
 
     private final HttpServer server;
     private final CompactionRunLog runLog;
+    private final Map<String, String> telemetryExport;
 
     public HealthServer(int port, Supplier<CompactionStats> statsSupplier) throws IOException {
         this(port, statsSupplier, null);
@@ -34,7 +35,14 @@ public class HealthServer implements Closeable {
      */
     public HealthServer(int port, Supplier<CompactionStats> statsSupplier,
                         CompactionRunLog runLog) throws IOException {
+        this(port, statsSupplier, runLog, Map.of());
+    }
+
+    /** @param telemetryExport {@link CompactionTelemetry#status()}, shown on {@code /health} */
+    public HealthServer(int port, Supplier<CompactionStats> statsSupplier,
+                        CompactionRunLog runLog, Map<String, String> telemetryExport) throws IOException {
         this.runLog = runLog;
+        this.telemetryExport = telemetryExport;
         server = HttpServer.create(new InetSocketAddress(port), 0);
         server.createContext("/health", exchange -> handle(exchange, statsSupplier));
         if (runLog != null) {
@@ -98,6 +106,15 @@ public class HealthServer implements Closeable {
         sb.append("  \"uptime\": \"").append(stats.uptime()).append("\",\n");
         sb.append("  \"serviceStartTime\": \"").append(stats.serviceStart()).append("\",\n");
         sb.append("  \"alerts\": ").append(stringArray(stats.alerts())).append(",\n");
+        if (!telemetryExport.isEmpty()) {
+            sb.append("  \"telemetryExport\": {");
+            String separator = "";
+            for (Map.Entry<String, String> signal : telemetryExport.entrySet()) {
+                sb.append(separator).append(string(signal.getKey())).append(": ").append(string(signal.getValue()));
+                separator = ", ";
+            }
+            sb.append("},\n");
+        }
         CompactionStats.SpillStatus spill = stats.spill();
         if (spill != null) {
             sb.append("  \"spill\": {\"directory\": ").append(string(spill.directory()))

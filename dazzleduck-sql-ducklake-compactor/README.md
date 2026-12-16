@@ -530,7 +530,8 @@ signal, and its log and metric queues have different schemas. So the two exports
 different tokens**: one whose claim names a metrics queue and one whose claim names a logs queue.
 Mint each with the login endpoint, passing the queue in the `claims` map (see the root README's
 "Ingestion Queue Routing" section), and configure the collector's `ingestion_queue_table_mapping` with
-one entry per queue. Using the same token for both is refused at startup.
+one entry per queue. With the same token for both, neither signal is exported (see
+"Misconfigured export" below).
 
 | Variable | Config key | Default |
 |----------|------------|---------|
@@ -543,8 +544,31 @@ one entry per queue. Using the same token for both is refused at startup.
 | `DD_LOGS_LEVEL` | `logs.level` | `INFO` |
 
 `metrics.service_name` (default `ducklake-compactor`) is reported as the `service.name` resource
-attribute on both signals. An enabled export with no token is a fatal startup error, since the
-collector would reject every request and the signal would silently never land.
+attribute on both signals. A variable that is set but empty counts as unset, so its default applies.
+
+### Misconfigured export
+
+Export is optional, so a problem in its config never stops the compactor. A signal whose config is
+missing or invalid (no token, the same token as the other signal, an unknown level, an endpoint
+without `http://` or `https://`, an unparseable duration, a non-boolean `enabled`) is logged once
+at ERROR on startup and left off: its meters go to the logging registry, or its logs stay on the
+console. The other signal is not affected. Compaction, housekeeping and retention run as usual.
+
+`GET /health` reports each signal under `telemetryExport` as `exporting`, `disabled`, or
+`degraded: ` followed by the reason, and `status` stays `UP`. Alert on `degraded` there, since a
+compactor in this state is healthy but invisible to the collector.
+
+The reason names the setting and never its value, because `/health` is unauthenticated and a
+token can end up in the wrong variable. The rejected value is in the startup ERROR line on the
+console only. When log export is working, the reason for a rejected metrics export is also
+written to the log table.
+
+With metrics rejected and log export working, the meters are not printed at all: the logging
+registry's once-a-minute dump would otherwise be exported as log lines.
+
+```json
+"telemetryExport": {"metrics": "exporting", "logs": "degraded: Logs export is enabled but no OTLP token is configured ..."}
+```
 
 ```bash
 docker run \
@@ -571,8 +595,9 @@ Things worth knowing:
   minute at INFO, and those lines are exported too. Enable metrics or set `DD_LOGS_LEVEL=WARN`.
 - Log export is set up before the rest of startup, so a failure later in startup (bad startup
   script, unreadable config-provider table, port in use) is logged and flushed before the process
-  exits and the reason a pod is crash-looping is in the log table. A failure in the export setup
-  itself (missing token, bad level, unreachable collector) can only be read from the console.
+  exits and the reason a pod is crash-looping is in the log table. A failure in the log export
+  setup itself (missing token, bad level) leaves it off, so its reason is on the console and on
+  `/health` only.
 - Credentials are masked in every exported record, in the body and in every string attribute
   including `exception.message` and `exception.stacktrace`. This matters because DuckDB repeats
   the startup script in its errors: a failed Postgres or DuckLake-on-Postgres `ATTACH` reports the

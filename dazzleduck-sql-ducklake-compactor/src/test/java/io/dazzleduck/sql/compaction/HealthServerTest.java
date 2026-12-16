@@ -106,6 +106,21 @@ class HealthServerTest {
         assertTrue(health.contains("\"telemetry\": null"), "no run yet -> telemetry null, not an error");
     }
 
+    @Test
+    void healthReportsTelemetryExportStatusWithoutChangingUp() throws Exception {
+        java.util.Map<String, String> export = new java.util.LinkedHashMap<>();
+        export.put("metrics", "exporting");
+        export.put("logs", "degraded: logs.level must be one of TRACE; got 'LOUD \"x\"'");
+        server = new HealthServer(0, HealthServerTest::statsWithTier, new CompactionRunLog(50), export);
+        server.start();
+        serverPort = portOf(server);
+
+        String health = get("/health");
+        assertTrue(health.contains("\"status\": \"UP\""), health);
+        assertTrue(health.contains("\"telemetryExport\": {\"metrics\": \"exporting\", \"logs\": \"degraded:"
+                + " logs.level must be one of TRACE; got 'LOUD \\\"x\\\"'\"},"), health);
+    }
+
     /** The HttpServer picked an ephemeral port (0); read it back via reflection-free accessor. */
     private static int portOf(HealthServer server) {
         return server.boundPort();
