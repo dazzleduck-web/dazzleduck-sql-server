@@ -104,23 +104,152 @@ class CompactionTelemetryTest {
         }
     }
 
+    private static Config metricsOn(String token, String endpoint) {
+        return ConfigFactory.parseString("""
+                enabled = true
+                endpoint = "%s"
+                token = "%s"
+                """.formatted(endpoint, token)).withFallback(metricsOff());
+    }
+
+    private static void assertDegraded(CompactionTelemetry telemetry, String signal, String reason) {
+        String status = telemetry.status().get(signal);
+        assertNotNull(status, () -> "no status for " + signal + ": " + telemetry.status());
+        assertTrue(status.startsWith("degraded: ") && status.contains(reason), status);
+    }
+
     @Test
-    void logsEnabledWithoutTokenFailsFastBeforeAttaching() {
+    void logsEnabledWithoutTokenStartsWithLogExportOff() {
         int before = rootAppenderCount();
-        IllegalStateException e = assertThrows(IllegalStateException.class,
-                () -> CompactionTelemetry.create(metricsOff(), logsOn("", "INFO")));
-        assertTrue(e.getMessage().contains("DD_LOGS_OTLP_TOKEN"), e.getMessage());
+        try (CompactionTelemetry telemetry = CompactionTelemetry.create(metricsOff(), logsOn("", "INFO"))) {
+            assertDegraded(telemetry, "logs", "DD_LOGS_OTLP_TOKEN");
+            assertEquals(CompactionTelemetry.DISABLED, telemetry.status().get("metrics"));
+            assertNull(telemetry.appender());
+            assertInstanceOf(LoggingMeterRegistry.class, telemetry.registry());
+            assertEquals(before, rootAppenderCount());
+        }
+    }
+
+    @Test
+    void invalidLevelLeavesLogExportOffWithoutBuildingAnExporter() {
+        int before = rootAppenderCount();
+        for (String level : List.of("LOUD", "OFF", "ALL")) {
+            try (CompactionTelemetry telemetry = CompactionTelemetry.create(
+                    metricsOff(), logsOn("tok", level), c -> fail("exporter built for level " + level))) {
+                assertDegraded(telemetry, "logs", "logs.level");
+            }
+        }
         assertEquals(before, rootAppenderCount());
     }
 
     @Test
-    void invalidLevelIsRejectedBeforeAnyExporterIsBuilt() {
+    void aBrokenMetricsConfigDoesNotStopLogExport() {
         int before = rootAppenderCount();
-        for (String level : List.of("LOUD", "OFF", "ALL")) {
-            assertThrows(IllegalArgumentException.class, () -> CompactionTelemetry.create(
-                    metricsOff(), logsOn("tok", level), c -> fail("exporter built for level " + level)));
+        // No scheme: the OTLP exporter builder rejects it.
+        InMemoryExporter exporter = new InMemoryExporter();
+        try (CompactionTelemetry telemetry = CompactionTelemetry.create(
+                metricsOn("metric-token", "collector:4317"),
+                logsOn("log-token", "INFO"), c -> exporter)) {
+            assertDegraded(telemetry, "metrics", "metrics.endpoint");
+            assertEquals(CompactionTelemetry.EXPORTING, telemetry.status().get("logs"));
+            assertEquals(before + 1, rootAppenderCount());
+            // not the logging registry, whose meter dump would be exported as log lines
+            assertInstanceOf(io.micrometer.core.instrument.simple.SimpleMeterRegistry.class, telemetry.registry());
+
+            telemetry.sdk().getSdkLoggerProvider().forceFlush().join(5, TimeUnit.SECONDS);
+            List<String> errors = exporter.from(CompactionTelemetry.class.getName()).stream()
+                    .filter(r -> r.getSeverity() == Severity.ERROR)
+                    .map(r -> r.getBodyValue().asString())
+                    .toList();
+            assertEquals(List.of("Metrics export is OFF: metrics.endpoint is missing or invalid"), errors);
         }
         assertEquals(before, rootAppenderCount());
+    }
+
+    @Test
+    void aRejectedValueIsNeverRepeatedInTheStatus() {
+        // A token pasted into the wrong variable must not reach the unauthenticated /health.
+        String secret = "eyJhbGciOiJIUzI1NiJ9.c2VjcmV0";
+        try (CompactionTelemetry telemetry = CompactionTelemetry.create(
+                metricsOn("metric-token", secret), logsOn("log-token", secret), c -> fail("exporter built"))) {
+            assertDegraded(telemetry, "metrics", "metrics.endpoint");
+            assertDegraded(telemetry, "logs", "logs.level");
+            assertFalse(telemetry.status().toString().contains(secret), telemetry.status().toString());
+        }
+        for (String key : List.of("enabled", "export_interval", "request_timeout")) {
+            Config metrics = metricsOn("metric-token", "http://localhost:4317")
+                    .withValue(key, com.typesafe.config.ConfigValueFactory.fromAnyRef(secret));
+            try (CompactionTelemetry telemetry = CompactionTelemetry.create(metrics, logsOff())) {
+                assertDegraded(telemetry, "metrics", "metrics." + key);
+                assertFalse(telemetry.status().toString().contains(secret), telemetry.status().toString());
+            }
+        }
+    }
+
+    @Test
+    void anExportIntervalOfZeroIsRejectedBeforeAnExporterIsBuilt() {
+        Config metrics = metricsOn("metric-token", "http://localhost:4317")
+                .withValue("export_interval", com.typesafe.config.ConfigValueFactory.fromAnyRef("0 seconds"));
+        try (CompactionTelemetry telemetry = CompactionTelemetry.create(metrics, logsOff())) {
+            assertDegraded(telemetry, "metrics", "metrics.export_interval");
+            assertNull(telemetry.sdk());
+        }
+    }
+
+    @Test
+    void aBrokenLogsConfigDoesNotStopMetricExport() {
+        int before = rootAppenderCount();
+        try (CompactionTelemetry telemetry = CompactionTelemetry.create(
+                metricsOn("metric-token", "http://localhost:4317"), logsOn("", "INFO"))) {
+            assertEquals(CompactionTelemetry.EXPORTING, telemetry.status().get("metrics"));
+            assertFalse(telemetry.registry() instanceof LoggingMeterRegistry);
+            assertDegraded(telemetry, "logs", "DD_LOGS_OTLP_TOKEN");
+            assertEquals(before, rootAppenderCount());
+        }
+    }
+
+    @Test
+    void blankValuesCountAsUnset() {
+        // What `enabled = ${?DD_METRICS_ENABLED}` resolves to when the variable is set but empty.
+        Config metrics = ConfigFactory.parseString("enabled = \"\", endpoint = \"\", service_name = \"\"");
+        Config logs = ConfigFactory.parseString("enabled = \"\", level = \"\", endpoint = \"\"");
+        try (CompactionTelemetry telemetry = CompactionTelemetry.create(metrics, logs)) {
+            assertEquals(CompactionTelemetry.DISABLED, telemetry.status().get("metrics"));
+            assertEquals(CompactionTelemetry.DISABLED, telemetry.status().get("logs"));
+        }
+
+        Config[] seen = new Config[1];
+        Config logsOn = ConfigFactory.parseString("enabled = true, token = tok, level = \" \", endpoint = \"\"");
+        try (CompactionTelemetry telemetry = CompactionTelemetry.create(metrics, logsOn, c -> {
+            seen[0] = c;
+            return new InMemoryExporter();
+        })) {
+            assertEquals(CompactionTelemetry.EXPORTING, telemetry.status().get("logs"));
+            assertEquals("http://localhost:4317", seen[0].getString("endpoint"));
+        }
+    }
+
+    @Test
+    void missingOrMalformedSectionsAndValuesNeverThrow() {
+        try (CompactionTelemetry telemetry = CompactionTelemetry.create(ConfigFactory.empty())) {
+            assertEquals(CompactionTelemetry.DISABLED, telemetry.status().get("metrics"));
+            assertEquals(CompactionTelemetry.DISABLED, telemetry.status().get("logs"));
+        }
+        // e.g. --conf metrics=true, meant as metrics.enabled=true: off, but not reported as a choice
+        try (CompactionTelemetry telemetry = CompactionTelemetry.create(ConfigFactory.parseString("metrics = true"))) {
+            assertDegraded(telemetry, "metrics", "metrics must be a block of settings");
+            assertEquals(CompactionTelemetry.DISABLED, telemetry.status().get("logs"));
+        }
+        try (CompactionTelemetry telemetry = CompactionTelemetry.create(
+                ConfigFactory.parseString("enabled = 1"), ConfigFactory.parseString("enabled = maybe"))) {
+            assertDegraded(telemetry, "metrics", "enabled");
+            assertDegraded(telemetry, "logs", "enabled");
+        }
+        try (CompactionTelemetry telemetry = CompactionTelemetry.create(
+                metricsOn("metric-token", "http://localhost:4317").withValue("export_interval",
+                        com.typesafe.config.ConfigValueFactory.fromAnyRef("soon")), logsOff())) {
+            assertDegraded(telemetry, "metrics", "export_interval");
+        }
     }
 
     @Test
@@ -217,13 +346,16 @@ class CompactionTelemetryTest {
     }
 
     @Test
-    void theSameTokenForLogsAndMetricsIsRefused() {
+    void theSameTokenForLogsAndMetricsExportsNeither() {
         int before = rootAppenderCount();
-        Config metrics = metricsOff().withValue("enabled", com.typesafe.config.ConfigValueFactory.fromAnyRef(true))
-                .withValue("token", com.typesafe.config.ConfigValueFactory.fromAnyRef("shared-token"));
-        IllegalStateException e = assertThrows(IllegalStateException.class, () -> CompactionTelemetry.create(
-                metrics, logsOn("Bearer shared-token", "INFO"), c -> fail("exporter built")));
-        assertTrue(e.getMessage().contains("same as metrics.token"), e.getMessage());
-        assertEquals(before, rootAppenderCount());
+        try (CompactionTelemetry telemetry = CompactionTelemetry.create(
+                metricsOn("shared-token", "http://localhost:4317"),
+                logsOn("Bearer shared-token", "INFO"), c -> fail("exporter built"))) {
+            assertDegraded(telemetry, "metrics", "same as metrics.token");
+            assertDegraded(telemetry, "logs", "same as metrics.token");
+            assertNull(telemetry.sdk());
+            assertInstanceOf(LoggingMeterRegistry.class, telemetry.registry());
+            assertEquals(before, rootAppenderCount());
+        }
     }
 }

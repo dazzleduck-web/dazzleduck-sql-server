@@ -28,8 +28,7 @@ public class Main {
 
         // Telemetry comes first so the startup lines below (script, config overlay, failures) are
         // exported too. It reads the file/env config only; config-provider overrides don't apply.
-        CompactionTelemetry telemetry = CompactionTelemetry.create(
-                rawConfig.getConfig("metrics"), rawConfig.getConfig("logs"));
+        CompactionTelemetry telemetry = CompactionTelemetry.create(rawConfig);
         // Declared here so a failed start can stop whatever it already started (see the catch).
         CompactionService service = null;
         HealthServer healthServer = null;
@@ -89,7 +88,7 @@ public class Main {
             service = new CompactionService(config, startupScript, tierCompactor, housekeeper, dataRetention, state,
                     runLog, leases, java.time.Clock.systemUTC());
             service.useSpill(spill);
-            healthServer = new HealthServer(config.healthPort(), service::getStats, runLog);
+            healthServer = new HealthServer(config.healthPort(), service::getStats, runLog, telemetry.status());
 
             healthServer.start();
             service.start();
